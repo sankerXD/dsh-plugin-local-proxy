@@ -255,6 +255,16 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     assert.equal(okRes.testResult.isLlamaSwap, true)
     assert.equal(okRes.testResult.modelCount, 1)
     assert.equal(okRes.config.hasApiKey, true)
+    assert.equal(okRes.config.apiKeyMasked, '••••••••')
+
+    // 2b. Reveal saved API key on explicit user request
+    const revRes = await fetch(`${apiBase}/reveal-key`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    }).then((r) => r.json())
+    assert.equal(revRes.ok, true)
+    assert.equal(revRes.apiKey, 'test-secret-key')
 
     // 3. Before enabling session: systemPrompt injects nothing
     assert.equal(promptProvider.text({ agent: { session: { id: 'sess-1' } } }), '')

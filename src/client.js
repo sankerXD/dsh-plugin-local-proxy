@@ -160,11 +160,12 @@ window.__ModuleLoader__.load({
       const [baseUrl, setBaseUrl] = useState(cfg.baseUrl || 'http://127.0.0.1:8080/v1')
       const [apiKey, setApiKey] = useState('')
       const [showKey, setShowKey] = useState(false)
+      const [revealedSavedKey, setRevealedSavedKey] = useState(false)
       const [clearKey, setClearKey] = useState(false)
       const [maxTurns, setMaxTurns] = useState(String(cfg.maxTurns ?? 16))
       const [timeoutSec, setTimeoutSec] = useState(String(cfg.timeoutSec ?? 300))
       const [maxTokens, setMaxTokens] = useState(String(cfg.maxTokens ?? 4096))
-      const [temperature, setTemperature] = useState(String(cfg.temperature ?? 0.2))
+      const [temperature, setTemperature] = useState(String(cfg.temperature ?? 0.6))
       const [stripThinking, setStripThinking] = useState(cfg.stripThinking !== false)
       const [systemPromptExtra, setSystemPromptExtra] = useState(cfg.systemPromptExtra || '')
       const [busy, setBusy] = useState(false)
@@ -176,10 +177,32 @@ window.__ModuleLoader__.load({
         setMaxTurns(String(data.config.maxTurns ?? 16))
         setTimeoutSec(String(data.config.timeoutSec ?? 300))
         setMaxTokens(String(data.config.maxTokens ?? 4096))
-        setTemperature(String(data.config.temperature ?? 0.2))
+        setTemperature(String(data.config.temperature ?? 0.6))
         setStripThinking(data.config.stripThinking !== false)
         setSystemPromptExtra(data.config.systemPromptExtra || '')
       }, [data?.config?.baseUrl, data?.config?.lastCheckedAt])
+
+      const onToggleShowKey = async () => {
+        if (showKey) {
+          setShowKey(false)
+          if (revealedSavedKey) {
+            setApiKey('')
+            setRevealedSavedKey(false)
+          }
+          return
+        }
+        if (!apiKey && cfg.hasApiKey) {
+          try {
+            const res = await postJson('/reveal-key', {})
+            setApiKey(String(res?.apiKey || ''))
+            setRevealedSavedKey(true)
+          } catch (err) {
+            setNotice({ tone: 'err', text: `读取已保存 Key 失败：${err?.message || err}` })
+            return
+          }
+        }
+        setShowKey(true)
+      }
 
       const onTest = async () => {
         if (!baseUrl.trim()) {
@@ -198,6 +221,8 @@ window.__ModuleLoader__.load({
           })
           onDataChange(res)
           setApiKey('')
+          setShowKey(false)
+          setRevealedSavedKey(false)
           setClearKey(false)
           if (res.testResult?.ok) {
             const tr = res.testResult
@@ -233,6 +258,8 @@ window.__ModuleLoader__.load({
           })
           onDataChange(res)
           setApiKey('')
+          setShowKey(false)
+          setRevealedSavedKey(false)
           setClearKey(false)
           setNotice({ tone: 'ok', text: '✅ 参数已保存' })
         } catch (err) {
@@ -269,11 +296,14 @@ window.__ModuleLoader__.load({
               type: showKey ? 'text' : 'password',
               value: apiKey,
               placeholder: cfg.hasApiKey ? '已保存 API Key（留空保持不变）' : '无需鉴权可留空',
-              onChange: (e) => setApiKey(e.target.value),
+              onChange: (e) => {
+                setApiKey(e.target.value)
+                setRevealedSavedKey(false)
+              },
             }),
             h(
               'button',
-              { type: 'button', className: 'dlp_btn', onClick: () => setShowKey((v) => !v) },
+              { type: 'button', className: 'dlp_btn', onClick: onToggleShowKey },
               showKey ? '隐藏' : '显示',
             ),
           ),
@@ -352,7 +382,7 @@ window.__ModuleLoader__.load({
               className: 'dlp_input',
               type: 'number',
               min: 256,
-              max: 32768,
+              max: 131072,
               step: 256,
               value: maxTokens,
               onChange: (e) => setMaxTokens(e.target.value),

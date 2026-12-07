@@ -387,6 +387,12 @@ export function makeHandler(store, workerManager, logger) {
         return
       }
 
+      if (route === '/reveal-key' && method === 'POST') {
+        const cfg = store.loadConfig()
+        send(res, 200, { ok: true, apiKey: String(cfg.apiKey || '') })
+        return
+      }
+
       if (route === '/config' && method === 'POST') {
         const body = await readBody(req)
         const patch = {}

@@ -12,7 +12,7 @@ export const DEFAULT_CONFIG = {
   maxTurns: 16,
   timeoutSec: 300,
   maxTokens: 4096,
-  temperature: 0.2,
+  temperature: 0.6,
   stripThinking: true,
   systemPromptExtra: '',
   cachedModels: [],
@@ -71,10 +71,10 @@ export class LocalProxyStore {
     const next = { ...current, ...patch }
     next.maxTurns = Math.min(40, Math.max(1, Number(next.maxTurns) || 16))
     next.timeoutSec = Math.min(600, Math.max(15, Number(next.timeoutSec) || 300))
-    next.maxTokens = Math.min(32768, Math.max(256, Number(next.maxTokens) || 4096))
+    next.maxTokens = Math.min(131072, Math.max(256, Number(next.maxTokens) || 4096))
     next.temperature = Math.min(
       2,
-      Math.max(0, Number.isFinite(Number(next.temperature)) ? Number(next.temperature) : 0.2),
+      Math.max(0, Number.isFinite(Number(next.temperature)) ? Number(next.temperature) : 0.6),
     )
     if (!PERMISSION_RANK[next.permissionMode]) {
       next.permissionMode = 'edit_files'
