@@ -422,6 +422,7 @@ window.__ModuleLoader__.load({
             h('option', { value: 'low' }, '低 (low)'),
             h('option', { value: 'medium' }, '中 (medium)'),
             h('option', { value: 'high' }, '高 (high)'),
+            h('option', { value: 'xhigh' }, '极高 (xhigh)'),
           ),
         ),
         h(

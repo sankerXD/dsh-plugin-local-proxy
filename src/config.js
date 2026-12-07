@@ -14,7 +14,7 @@ export const DEFAULT_CONFIG = {
   idleTimeoutSec: 90,
   maxTokens: 16384,
   temperature: 1,
-  reasoningEffort: '', // '' (server default) | 'none' | 'low' | 'medium' | 'high'
+  reasoningEffort: '', // '' (server default) | 'none' | 'low' | 'medium' | 'high' | 'xhigh'
   stripThinking: true,
   systemPromptExtra: '',
   cachedModels: [],
@@ -29,7 +29,9 @@ export const PERMISSION_RANK = {
   full_exec: 3,
 }
 
-const VALID_REASONING_EFFORTS = new Set(['', 'none', 'low', 'medium', 'high'])
+// 'xhigh' 是部分服务端（如 llama.cpp / vLLM 上的 Qwen 系列）支持的超高思考等级；
+// 服务端不支持时通常只按自身能力降级、不会报错，因此这里只做枚举白名单放行。
+const VALID_REASONING_EFFORTS = new Set(['', 'none', 'low', 'medium', 'high', 'xhigh'])
 
 export function clampPermissionMode(requested, ceiling) {
   const safeCeiling = PERMISSION_RANK[ceiling] ? ceiling : 'read_only'

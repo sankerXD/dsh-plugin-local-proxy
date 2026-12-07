@@ -84,7 +84,7 @@ export function renderBlock(sessionEntry, cfg) {
     `[Local Proxy 本地代理编排 · 本会话已开启] model="${model}" mode="${mode}"`,
     `- 当前已进入 Orchestrator 省 Token 模式（本地权限上限：${desc}）。`,
     `- 遇到大范围读代码/搜索调研、批量改代码/写样板/补测试/写文档、或运行排查命令等重上下文子任务，优先按单模块粒度（约 400–600 行）拆解并调用 \`local_proxy_dispatch\` 交给本地模型执行，等待精简汇报后再由你验收与统筹决策。`,
-    `- 若某次派发达到轮次上限或需接着修改，可传入 \`resume_task_id\` 原地续跑以复用本地 KV Cache（常规局部改动还可传 \`reasoning_effort: "medium"\` 提速）；需查模型或近期任务时可调 \`local_proxy_models\` / \`local_proxy_tasks\`。`,
+    `- 若某次派发达到轮次上限或需接着修改，可传入 \`resume_task_id\` 原地续跑以复用本地 KV Cache（常规局部改动还可传 \`reasoning_effort: "medium"\` 提速；架构级难题可传 \`"high"\` 或 \`"xhigh"\` 加深推理，仅部分服务端模型支持 xhigh）；需查模型或近期任务时可调 \`local_proxy_models\` / \`local_proxy_tasks\`。`,
     `- 简单一两句问答直接回答即可，不必强行派发。`,
   ].join('\n')
 }
@@ -178,9 +178,9 @@ function makeDispatchTool(store, workerManager) {
         },
         reasoning_effort: {
           type: 'string',
-          enum: ['none', 'low', 'medium', 'high'],
+          enum: ['none', 'low', 'medium', 'high', 'xhigh'],
           description:
-            '可选：覆盖本次任务的思考深度（常规局部修改可用 medium/low 提速，复杂推理用 high）。省略时使用面板配置。',
+            '可选：覆盖本次任务的思考深度（常规局部修改可用 medium/low 提速，复杂推理用 high，需要极限推理时用 xhigh——仅部分服务端模型支持，不支持时服务端会自动降级）。省略时使用面板配置。',
         },
         direct_completion: {
           type: 'boolean',

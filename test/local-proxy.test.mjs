@@ -314,6 +314,37 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     assert.equal(mock.getLastReasoningEffort(), 'medium')
     assert.equal(qtRes.tasks.length, 2)
 
+    // 7b. Tool schema advertises every supported thinking level, xhigh included
+    assert.deepEqual(dispatchTool.parameters.properties.reasoning_effort.enum, [
+      'none',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+
+    // 7c. xhigh survives config persistence and reaches the wire as reasoning_effort
+    const xhighCfg = await fetch(`${apiBase}/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasoningEffort: 'xhigh' }),
+    }).then((r) => r.json())
+    assert.equal(xhighCfg.config.reasoningEffort, 'xhigh')
+    await fetch(`${apiBase}/quick-test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'sess-1', prompt: 'think harder' }),
+    }).then((r) => r.json())
+    assert.equal(mock.getLastReasoningEffort(), 'xhigh')
+
+    // 7d. Unknown levels are rejected back to "follow server default"
+    const bogusCfg = await fetch(`${apiBase}/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasoningEffort: 'ultra' }),
+    }).then((r) => r.json())
+    assert.equal(bogusCfg.config.reasoningEffort, '')
+
     // 8. Execute local_proxy_tasks tool
     assert.ok(registeredTools.has('local_proxy_tasks'))
     const tasksTool = registeredTools.get('local_proxy_tasks')
