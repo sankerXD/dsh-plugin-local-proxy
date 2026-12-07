@@ -83,8 +83,9 @@ export function renderBlock(sessionEntry, cfg) {
   return [
     `[Local Proxy 本地代理编排 · 本会话已开启] model="${model}" mode="${mode}"`,
     `- 当前已进入 Orchestrator 省 Token 模式（本地权限上限：${desc}）。`,
-    `- 遇到大范围读代码/搜索调研、批量改代码/写样板/补测试/写文档、或运行排查命令等重上下文子任务，优先拆解为清晰自包含的子任务调用 \`local_proxy_dispatch\` 交给本地模型执行，等待精简汇报后再由你验收与统筹决策。`,
-    `- 简单一两句问答直接回答即可，不必强行派发；需确认模型状态时可调 \`local_proxy_models\`。`,
+    `- 遇到大范围读代码/搜索调研、批量改代码/写样板/补测试/写文档、或运行排查命令等重上下文子任务，优先按单模块粒度（约 400–600 行）拆解并调用 \`local_proxy_dispatch\` 交给本地模型执行，等待精简汇报后再由你验收与统筹决策。`,
+    `- 若某次派发达到轮次上限或需接着修改，可传入 \`resume_task_id\` 原地续跑以复用本地 KV Cache（常规局部改动还可传 \`reasoning_effort: "medium"\` 提速）；需查模型或近期任务时可调 \`local_proxy_models\` / \`local_proxy_tasks\`。`,
+    `- 简单一两句问答直接回答即可，不必强行派发。`,
   ].join('\n')
 }
 
@@ -168,7 +169,18 @@ function makeDispatchTool(store, workerManager) {
         },
         max_turns: {
           type: 'integer',
-          description: '可选：最大本地工具步数（1-40）。',
+          description: '可选：最大本地工具步数（1-50，默认取面板配置）。',
+        },
+        resume_task_id: {
+          type: 'string',
+          description:
+            '可选：传入先前任务 ID（如 lp_xxx）原地续跑，保留原会话消息前缀以复用本地 KV Cache（适合刚达轮次上限或需接着修改的场景）。',
+        },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['none', 'low', 'medium', 'high'],
+          description:
+            '可选：覆盖本次任务的思考深度（常规局部修改可用 medium/low 提速，复杂推理用 high）。省略时使用面板配置。',
         },
         direct_completion: {
           type: 'boolean',
@@ -196,6 +208,8 @@ function makeDispatchTool(store, workerManager) {
           turns: { type: 'integer' },
           toolCallsCount: { type: 'integer' },
           filesModified: { type: 'array', items: { type: 'string' } },
+          hitMaxTurns: { type: 'boolean' },
+          resumable: { type: 'boolean' },
           localTokens: { type: 'integer' },
           estimatedSavedCloudTokens: { type: 'integer' },
         },
@@ -220,6 +234,8 @@ function makeDispatchTool(store, workerManager) {
           permissionCeiling: ceiling,
           contextFiles: args.context_files,
           maxTurns: args.max_turns,
+          resumeTaskId: args.resume_task_id,
+          reasoningEffort: args.reasoning_effort,
           directCompletion: Boolean(args.direct_completion),
           systemHint: args.system_hint,
           sessionId,
@@ -236,6 +252,8 @@ function makeDispatchTool(store, workerManager) {
           turns: record.currentTurn,
           toolCallsCount: record.toolCallsCount,
           filesModified: record.filesModified,
+          hitMaxTurns: Boolean(record.hitMaxTurns),
+          resumable: Boolean(record.resumable),
           localTokens: record.usage.totalTokens,
           estimatedSavedCloudTokens: record.estimatedSavedCloudTokens,
         }
@@ -300,6 +318,55 @@ function makeModelsTool(store) {
   }
 }
 
+function makeTasksTool(workerManager) {
+  return {
+    name: 'local_proxy_tasks',
+    description:
+      '查看当前运行中与近期完成的本地代理任务（含 task_id、状态、耗时、已修改文件、是否支持 resume_task_id 原地续跑）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'integer',
+          description: '最多返回条数（默认 10，最大 25）',
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          text: { type: 'string' },
+          tasks: { type: 'array', items: { type: 'object' } },
+        },
+        required: ['ok', 'text'],
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.text || '') }],
+    },
+    async execute(args, exec) {
+      const sessionId = exec?.agent?.session?.id || null
+      const limit = Math.min(25, Math.max(1, Number(args?.limit) || 10))
+      const tasks = workerManager.listRecentTasks(limit, sessionId)
+      const lines = tasks.map((t) => {
+        const mod = t.filesModified.length > 0 ? ` | modified=[${t.filesModified.join(', ')}]` : ''
+        const resTag = t.resumable ? ' [resumable]' : ''
+        const errTag = t.error ? ` | err=${t.error.slice(0, 60)}` : ''
+        return `- ${t.id} [${t.status}] ${t.model} (${t.turns}, ${(t.elapsedMs / 1000).toFixed(1)}s)${mod}${resTag}${errTag}`
+      })
+      return {
+        ok: true,
+        text:
+          tasks.length > 0
+            ? `本地任务列表（共 ${tasks.length} 条）：\n${lines.join('\n')}`
+            : '暂无运行中或历史本地任务。',
+        tasks,
+      }
+    },
+  }
+}
+
 // ── Web API 路由 ────────────────────────────────────────────────────────────
 
 export function makeHandler(store, workerManager, logger) {
@@ -325,7 +392,7 @@ export function makeHandler(store, workerManager, logger) {
       },
       config: store.toPublicConfig(cfg),
       activeTasks: workerManager.listActiveTasks(),
-      tasks: history.tasks.slice(0, 25),
+      tasks: history.tasks.slice(0, 25).map((t) => ({ ...t, resumable: workerManager.hasSession(t.id) })),
       stats: history.stats,
       ...extra,
     }
@@ -403,6 +470,7 @@ export function makeHandler(store, workerManager, logger) {
         if (typeof body.permissionMode === 'string') patch.permissionMode = body.permissionMode
         if (body.maxTurns !== undefined) patch.maxTurns = Number(body.maxTurns)
         if (body.timeoutSec !== undefined) patch.timeoutSec = Number(body.timeoutSec)
+        if (body.idleTimeoutSec !== undefined) patch.idleTimeoutSec = Number(body.idleTimeoutSec)
         if (body.maxTokens !== undefined) patch.maxTokens = Number(body.maxTokens)
         if (body.temperature !== undefined) patch.temperature = Number(body.temperature)
         if (typeof body.reasoningEffort === 'string') patch.reasoningEffort = body.reasoningEffort
@@ -542,9 +610,10 @@ export function apply(ctx, config = {}) {
   const store = new LocalProxyStore(dataDir)
   const workerManager = new LocalWorkerManager(store)
 
-  // 1) 注册原生工具：local_proxy_dispatch & local_proxy_models
+  // 1) 注册原生工具：local_proxy_dispatch、local_proxy_models & local_proxy_tasks
   ctx.effect(() => ctx.tools.register(makeDispatchTool(store, workerManager)), 'dsh-plugin-local-proxy: dispatch tool')
   ctx.effect(() => ctx.tools.register(makeModelsTool(store)), 'dsh-plugin-local-proxy: models tool')
+  ctx.effect(() => ctx.tools.register(makeTasksTool(workerManager)), 'dsh-plugin-local-proxy: tasks tool')
 
   // 2) 每轮按会话注入简短固定指令（关闭时返回空字符串，0 Token、不破缓存）
   ctx.effect(

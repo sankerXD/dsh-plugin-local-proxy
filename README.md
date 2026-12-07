@@ -14,14 +14,17 @@
   - 在弹窗 **「设置」** 页或 DSH **「设置 → 本地代理」** 中填入 API 地址（带或不带 `/v1` 均可）与可选 API Key，点击测试连接即可自动拉取 `/v1/models` 可用模型列表。
   - 所有配置与 Key 仅保存在本机 `~/.dsh/local-proxy/config.json`（权限 `0600`），绝不上传。
 - **内置本地 Agent 工具循环与三档安全权限**
-  - 自动注册原生工具 `local_proxy_dispatch` 与 `local_proxy_models`，自动继承当前会话工作区目录，并严格限制所有文件读写与命令执行在工作区路径内。
+  - 自动注册原生工具 `local_proxy_dispatch`、`local_proxy_models` 与 `local_proxy_tasks`，自动继承当前会话工作区目录，并严格限制所有文件读写与命令执行在工作区路径内。
   - 随时切换三档权限上限：
-    - **🔍 只读 (`read_only`)**：`list_dir`、`find_files`、`grep_search`、`read_file`
-    - **✏️ 读写 (`edit_files`)**：额外支持 `write_file`、`edit_file`
+    - **🔍 只读 (`read_only`)**：`list_dir`、`find_files`、`grep_search`、`read_file`（内置防重复读取缓存与 `vendor/`/`*.min.js` 自动屏蔽）
+    - **✏️ 读写 (`edit_files`)**：额外支持 `write_file`、`edit_file`（支持单次 `edits` 批量数组替换）
     - **⚡ 执行 (`full_exec`)**：额外支持 `run_command`（内置高危命令拦截与超时控制）
-- **针对推理模型与 `llama-swap` 深度优化**
+- **针对推理模型与 `llama-swap` 深度优化（v1.1.0）**
+  - **SSE 流式输出 + 双段超时**：冷启动/首字等待最长支持 900 秒，吐字阶段切换为 90 秒无输出空闲看门狗，长代码生成不会被整轮硬超时误杀，弹窗实时显示思考/正文流式字符进度。
+  - **KV Cache 原地续跑 (`resume_task_id`)**：保留近期任务完整消息前缀，撞轮次上限或需接续修改时直接原地续跑，充分复用本地引擎（如 Strata / llama.cpp）的 Prefix KV Cache。
+  - **预算收敛守卫 & 单任务思考深度覆盖**：修改类任务剩余 3 轮 / 1 轮尚未落盘时自动注入收敛提醒；支持在 `local_proxy_dispatch` 中按任务覆盖 `reasoning_effort` 与最高 50 轮步数。
   - 自动剥离 `<think>` / `reasoning_content` 思考过程再汇报给云端主模型，进一步压缩云端输入 Token。
-  - 自动识别 `llama-swap` 的模型加载状态，支持一键 **🔥 预热加载**、一键 **🧊 释放显存 (`/unload`)**，以及最长 600 秒的单轮冷启动超时。
+  - 自动识别 `llama-swap` 的模型加载状态，支持一键 **🔥 预热加载**、一键 **🧊 释放显存 (`/unload`)**。
 - **0 云端 Token 本地直测 & 任务轨迹**
   - 内置本地直测输入框、执行中任务实时进度与 **⏹ 终止** 按钮、历史工具调用轨迹与预估节省云端 Token 统计。
 - **零运行时依赖**：纯 Node.js ≥ 20 ESM + 原生 React，无需构建即可直接安装。

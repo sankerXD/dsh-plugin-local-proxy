@@ -147,26 +147,7 @@ export async function fetchModels(cfg) {
   }
 }
 
-export async function chatCompletion(cfg, payload, externalSignal) {
-  const { apiBase } = normalizeEndpoints(cfg.baseUrl)
-  const timeoutMs = Math.max(15, Number(cfg.timeoutSec) || 300) * 1000
-  const resp = await fetchWithTimeout(
-    `${apiBase}/chat/completions`,
-    {
-      method: 'POST',
-      headers: buildHeaders(cfg.apiKey),
-      body: JSON.stringify(payload),
-    },
-    timeoutMs,
-    externalSignal,
-  )
-
-  const text = await resp.text()
-  if (!resp.ok) {
-    const authHint = resp.status === 401 || resp.status === 403 ? '（请检查 API Key）' : ''
-    throw new Error(`模型 API 返回 HTTP ${resp.status}${authHint}: ${text.slice(0, 360)}`)
-  }
-
+function parseNonStreamCompletion(text, fallbackModel) {
   let json
   try {
     json = JSON.parse(text)
@@ -187,7 +168,205 @@ export async function chatCompletion(cfg, payload, externalSignal) {
       completionTokens: Number(json?.usage?.completion_tokens || 0),
       totalTokens: Number(json?.usage?.total_tokens || 0),
     },
-    model: json?.model || payload.model,
+    model: json?.model || fallbackModel,
+  }
+}
+
+export async function chatCompletion(cfg, payload, externalSignal, onProgress = null) {
+  const { apiBase } = normalizeEndpoints(cfg.baseUrl)
+  const useStream = payload?.stream !== false
+  const connectTimeoutMs = Math.max(30, Number(cfg.timeoutSec) || 300) * 1000
+  const idleTimeoutMs = Math.max(20, Number(cfg.idleTimeoutSec) || 90) * 1000
+  const hardCeilingMs = Math.max(600, (Number(cfg.timeoutSec) || 300) * 2) * 1000
+
+  const reqPayload = useStream ? { ...payload, stream: true } : { ...payload, stream: false }
+
+  const controller = new AbortController()
+  let abortReason = null
+  let idleTimer = null
+
+  const armIdleTimer = (ms, label) => {
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      abortReason = new Error(label)
+      controller.abort(abortReason)
+    }, ms)
+  }
+
+  const hardTimer = setTimeout(() => {
+    abortReason = new Error(`单轮总耗时超过上限（>${Math.round(hardCeilingMs / 1000)}s）`)
+    controller.abort(abortReason)
+  }, hardCeilingMs)
+
+  const onExternalAbort = () => {
+    abortReason = externalSignal?.reason || new Error('任务已被终止')
+    controller.abort(abortReason)
+  }
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(hardTimer)
+      throw externalSignal.reason || new Error('任务已被终止')
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+
+  armIdleTimer(connectTimeoutMs, `等待模型首字响应超时（>${Math.round(connectTimeoutMs / 1000)}s）`)
+
+  try {
+    const resp = await fetch(`${apiBase}/chat/completions`, {
+      method: 'POST',
+      headers: buildHeaders(cfg.apiKey, useStream ? { Accept: 'text/event-stream, application/json' } : {}),
+      body: JSON.stringify(reqPayload),
+      signal: controller.signal,
+    })
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '')
+      const authHint = resp.status === 401 || resp.status === 403 ? '（请检查 API Key）' : ''
+      throw new Error(`模型 API 返回 HTTP ${resp.status}${authHint}: ${errText.slice(0, 360)}`)
+    }
+
+    const contentType = String(resp.headers.get('content-type') || '').toLowerCase()
+    if (!useStream || !resp.body || contentType.includes('application/json')) {
+      const text = await resp.text()
+      return parseNonStreamCompletion(text, payload.model)
+    }
+
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+    let content = ''
+    let reasoning = ''
+    let finishReason = 'stop'
+    let respModel = payload.model
+    const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+    const toolCallMap = new Map()
+    let lastProgressAt = 0
+
+    const emitProgress = (force = false) => {
+      if (typeof onProgress !== 'function') return
+      const now = Date.now()
+      if (!force && now - lastProgressAt < 500) return
+      lastProgressAt = now
+      try {
+        onProgress({
+          contentChars: content.length,
+          thinkingChars: reasoning.length,
+          toolCallCount: toolCallMap.size,
+        })
+      } catch {
+        // Ignore progress listener errors
+      }
+    }
+
+    const handleSseLine = (rawLine) => {
+      const line = rawLine.trim()
+      if (!line || line.startsWith(':') || !line.startsWith('data:')) return
+      const dataStr = line.slice(5).trim()
+      if (!dataStr || dataStr === '[DONE]') return
+
+      let chunk
+      try {
+        chunk = JSON.parse(dataStr)
+      } catch {
+        return
+      }
+
+      if (chunk.model) respModel = chunk.model
+      if (chunk.usage) {
+        usage.promptTokens = Number(chunk.usage.prompt_tokens || usage.promptTokens || 0)
+        usage.completionTokens = Number(chunk.usage.completion_tokens || usage.completionTokens || 0)
+        usage.totalTokens = Number(
+          chunk.usage.total_tokens || usage.promptTokens + usage.completionTokens || 0,
+        )
+      }
+
+      const choice = chunk.choices?.[0]
+      if (!choice) return
+      if (choice.finish_reason) finishReason = choice.finish_reason
+
+      const delta = choice.delta || choice.message
+      if (!delta) return
+
+      if (typeof delta.content === 'string' && delta.content.length > 0) {
+        content += delta.content
+      }
+      const rDelta =
+        typeof delta.reasoning_content === 'string'
+          ? delta.reasoning_content
+          : typeof delta.reasoning === 'string'
+            ? delta.reasoning
+            : ''
+      if (rDelta.length > 0) {
+        reasoning += rDelta
+      }
+
+      if (Array.isArray(delta.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          const idx = Number.isInteger(tc?.index) ? tc.index : toolCallMap.size
+          let entry = toolCallMap.get(idx)
+          if (!entry) {
+            entry = {
+              id: tc?.id || `call_stream_${Date.now()}_${idx}`,
+              type: tc?.type || 'function',
+              function: { name: '', arguments: '' },
+            }
+            toolCallMap.set(idx, entry)
+          }
+          if (tc?.id) entry.id = tc.id
+          if (tc?.type) entry.type = tc.type
+          if (typeof tc?.function?.name === 'string') {
+            entry.function.name += tc.function.name
+          }
+          if (typeof tc?.function?.arguments === 'string') {
+            entry.function.arguments += tc.function.arguments
+          }
+        }
+      }
+      emitProgress(false)
+    }
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value && value.byteLength > 0) {
+        armIdleTimer(idleTimeoutMs, `流式输出卡顿超时（连续 ${Math.round(idleTimeoutMs / 1000)}s 无新 token）`)
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split(/\r?\n/)
+        buffer = lines.pop() || ''
+        for (const line of lines) handleSseLine(line)
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) {
+      for (const line of buffer.split(/\r?\n/)) handleSseLine(line)
+    }
+    emitProgress(true)
+
+    const toolCalls = [...toolCallMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => v)
+
+    const message = {
+      role: 'assistant',
+      content: content || (toolCalls.length > 0 ? null : ''),
+    }
+    if (reasoning) message.reasoning_content = reasoning
+    if (toolCalls.length > 0) message.tool_calls = toolCalls
+
+    return {
+      message,
+      finishReason,
+      usage,
+      model: respModel,
+    }
+  } catch (err) {
+    if (abortReason) throw abortReason
+    throw err
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer)
+    clearTimeout(hardTimer)
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
   }
 }
 
@@ -200,6 +379,7 @@ export async function warmupModel(cfg, modelId) {
       messages: [{ role: 'user', content: 'Reply with OK.' }],
       max_tokens: 4,
       temperature: 0,
+      stream: false,
     },
   )
   return {

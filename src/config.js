@@ -9,8 +9,9 @@ export const DEFAULT_CONFIG = {
   apiKey: '',
   selectedModel: '',
   permissionMode: 'edit_files', // 'read_only' | 'edit_files' | 'full_exec'
-  maxTurns: 16,
+  maxTurns: 20,
   timeoutSec: 300,
+  idleTimeoutSec: 90,
   maxTokens: 16384,
   temperature: 1,
   reasoningEffort: '', // '' (server default) | 'none' | 'low' | 'medium' | 'high'
@@ -72,8 +73,9 @@ export class LocalProxyStore {
   saveConfig(patch) {
     const current = this.loadConfig()
     const next = { ...current, ...patch }
-    next.maxTurns = Math.min(40, Math.max(1, Number(next.maxTurns) || 16))
-    next.timeoutSec = Math.min(600, Math.max(15, Number(next.timeoutSec) || 300))
+    next.maxTurns = Math.min(50, Math.max(1, Number(next.maxTurns) || 20))
+    next.timeoutSec = Math.min(900, Math.max(15, Number(next.timeoutSec) || 300))
+    next.idleTimeoutSec = Math.min(300, Math.max(20, Number(next.idleTimeoutSec) || 90))
     next.maxTokens = Math.min(131072, Math.max(256, Number(next.maxTokens) || 16384))
     next.temperature = Math.min(
       2,
@@ -99,6 +101,7 @@ export class LocalProxyStore {
       permissionMode: cfg.permissionMode,
       maxTurns: cfg.maxTurns,
       timeoutSec: cfg.timeoutSec,
+      idleTimeoutSec: cfg.idleTimeoutSec || 90,
       maxTokens: cfg.maxTokens,
       temperature: cfg.temperature,
       reasoningEffort: cfg.reasoningEffort || '',

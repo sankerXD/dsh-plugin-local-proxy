@@ -313,9 +313,220 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     assert.equal(qtRes.quickTestResult.reply, 'Direct OK')
     assert.equal(mock.getLastReasoningEffort(), 'medium')
     assert.equal(qtRes.tasks.length, 2)
+
+    // 8. Execute local_proxy_tasks tool
+    assert.ok(registeredTools.has('local_proxy_tasks'))
+    const tasksTool = registeredTools.get('local_proxy_tasks')
+    const tasksRes = await tasksTool.execute({ limit: 5 }, { agent: { session: { id: 'sess-1' } } })
+    assert.equal(tasksRes.ok, true)
+    assert.ok(tasksRes.tasks.length >= 1)
+    assert.match(tasksRes.text, /\[resumable\]/)
   } finally {
     await new Promise((r) => apiServer.close(r))
     await mock.close()
+    fs.rmSync(dataDir, { recursive: true, force: true })
+    fs.rmSync(wsDir, { recursive: true, force: true })
+  }
+})
+
+test('v1.1.0: SSE streaming tool_calls, anti-reread, batch edit_file, vendor ignore, budget guard & KV-cache resume', async () => {
+  const capturedRequests = []
+  let seq = 0
+
+  const sseServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
+      const chunks = []
+      for await (const c of req) chunks.push(c)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      capturedRequests.push(body)
+      seq += 1
+
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      const sendChunk = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
+
+      if (seq === 1) {
+        // Turn 1: stream chunked tool_calls: find_files (tests vendor ignore) + read_file
+        sendChunk({ choices: [{ delta: { reasoning_content: 'Planning ' } }] })
+        sendChunk({ choices: [{ delta: { reasoning_content: 'inspection.' } }] })
+        sendChunk({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_find', type: 'function', function: { name: 'find_files', arguments: '{"pat' } },
+                ],
+              },
+            },
+          ],
+        })
+        sendChunk({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, function: { arguments: 'tern":"*.js"}' } },
+                  { index: 1, id: 'call_read1', type: 'function', function: { name: 'read_file', arguments: '{"path":"app.js"}' } },
+                ],
+              },
+            },
+          ],
+        })
+        sendChunk({
+          choices: [{ delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 100, completion_tokens: 25, total_tokens: 125 },
+        })
+        res.end('data: [DONE]\n\n')
+        return
+      }
+
+      if (seq === 2) {
+        // Turn 2: attempt duplicate read_file (triggers anti-reread cache + 3-turns-left budget nudge!)
+        sendChunk({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_read_dup', type: 'function', function: { name: 'read_file', arguments: '{"path":"app.js"}' } },
+                ],
+              },
+            },
+          ],
+        })
+        sendChunk({
+          choices: [{ delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 },
+        })
+        res.end('data: [DONE]\n\n')
+        return
+      }
+
+      if (seq === 3) {
+        // Turn 3: batch edit_file replacing two occurrences in one call
+        sendChunk({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_batch_edit',
+                    type: 'function',
+                    function: {
+                      name: 'edit_file',
+                      arguments: JSON.stringify({
+                        path: 'app.js',
+                        edits: [
+                          { target: 'const A = 1', replacement: 'const A = 10' },
+                          { target: 'const B = 2', replacement: 'const B = 20' },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+        sendChunk({
+          choices: [{ delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 260, completion_tokens: 35, total_tokens: 295 },
+        })
+        res.end('data: [DONE]\n\n')
+        return
+      }
+
+      if (seq === 4) {
+        // Turn 4: final answer for task 1
+        sendChunk({ choices: [{ delta: { content: 'Updated A and B cleanly.' }, finish_reason: 'stop' }] })
+        sendChunk({ usage: { prompt_tokens: 300, completion_tokens: 12, total_tokens: 312 } })
+        res.end('data: [DONE]\n\n')
+        return
+      }
+
+      // Turn 5 (resumed task via resume_task_id): check that prior messages prefix was preserved intact!
+      sendChunk({ choices: [{ delta: { content: 'Resumed seamlessly from KV cache.' }, finish_reason: 'stop' }] })
+      sendChunk({ usage: { prompt_tokens: 330, completion_tokens: 10, total_tokens: 340 } })
+      res.end('data: [DONE]\n\n')
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  await new Promise((r) => sseServer.listen(0, '127.0.0.1', r))
+  const sseUrl = `http://127.0.0.1:${sseServer.address().port}/v1`
+  const dataDir = makeTempDir('dsh-lp-v11-data-')
+  const wsDir = makeTempDir('dsh-lp-v11-ws-')
+  fs.writeFileSync(path.join(wsDir, 'app.js'), 'const A = 1\nconst B = 2\n', 'utf8')
+  fs.mkdirSync(path.join(wsDir, 'vendor'), { recursive: true })
+  fs.writeFileSync(path.join(wsDir, 'vendor', 'big-lib.js'), '// vendor code\n', 'utf8')
+
+  const registeredTools = new Map()
+  const ctx = {
+    effect: (fn) => fn(),
+    tools: {
+      register(def) {
+        registeredTools.set(def.name, def)
+        return () => registeredTools.delete(def.name)
+      },
+    },
+    systemPrompt: { context: () => () => {} },
+    inject() {},
+  }
+
+  try {
+    apply(ctx, { dataDir })
+    // Seed config pointing at our SSE mock
+    const cfgPath = path.join(dataDir, 'config.json')
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({ baseUrl: sseUrl, selectedModel: 'qwen4-sse', permissionMode: 'edit_files', maxTurns: 5 }),
+      'utf8',
+    )
+
+    const dispatchTool = registeredTools.get('local_proxy_dispatch')
+    const r1 = await dispatchTool.execute(
+      { task: 'Update A and B in app.js', max_turns: 5, reasoning_effort: 'low' },
+      { agent: { session: { id: 'sess-sse', header: { cwd: wsDir } } } },
+    )
+    assert.equal(r1.ok, true)
+    assert.equal(r1.resumable, true)
+    assert.match(r1.report, /Updated A and B cleanly/)
+    assert.equal(capturedRequests[0].stream, true)
+    assert.equal(capturedRequests[0].reasoning_effort, 'low')
+
+    // Verify vendor/ was excluded from find_files
+    const findToolMsg = capturedRequests[1].messages.find((m) => m.role === 'tool' && m.name === 'find_files')
+    assert.ok(findToolMsg)
+    assert.match(findToolMsg.content, /app\.js/)
+    assert.doesNotMatch(findToolMsg.content, /vendor\/big-lib\.js/)
+
+    // Verify duplicate read_file hit anti-reread cache AND received 3-turns-left budget reminder
+    const dupReadMsg = capturedRequests[2].messages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_read_dup')
+    assert.ok(dupReadMsg)
+    assert.match(dupReadMsg.content, /缓存提示/)
+    assert.match(dupReadMsg.content, /仅剩 3 轮工具额度/)
+
+    // Verify batch edit_file updated both lines atomically
+    const updatedFile = fs.readFileSync(path.join(wsDir, 'app.js'), 'utf8')
+    assert.equal(updatedFile, 'const A = 10\nconst B = 20\n')
+
+    // Verify resume_task_id preserves exact prior prefix for KV cache reuse
+    const r2 = await dispatchTool.execute(
+      { resume_task_id: r1.id, task: 'Confirm final state', reasoning_effort: 'medium' },
+      { agent: { session: { id: 'sess-sse', header: { cwd: wsDir } } } },
+    )
+    assert.equal(r2.ok, true)
+    assert.match(r2.report, new RegExp(`resumed=${r1.id}`))
+    assert.match(r2.report, /Resumed seamlessly/)
+    assert.equal(capturedRequests[4].reasoning_effort, 'medium')
+    // Prefix messages before the new continuation user message match task 1's messages
+    assert.equal(capturedRequests[4].messages[0].role, 'system')
+    assert.equal(capturedRequests[4].messages[1].content, 'Update A and B in app.js')
+    assert.equal(capturedRequests[4].messages[capturedRequests[4].messages.length - 1].content, 'Confirm final state')
+  } finally {
+    await new Promise((r) => sseServer.close(r))
     fs.rmSync(dataDir, { recursive: true, force: true })
     fs.rmSync(wsDir, { recursive: true, force: true })
   }

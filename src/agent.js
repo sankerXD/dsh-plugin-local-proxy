@@ -11,6 +11,9 @@ const execFileAsync = promisify(execFile)
 const IGNORED_DIRS = new Set([
   '.git',
   'node_modules',
+  'vendor',
+  'third_party',
+  'bower_components',
   '.venv',
   'venv',
   '__pycache__',
@@ -177,7 +180,7 @@ function getToolSchemas(mode) {
           properties: {
             path: { type: 'string', description: 'Relative path to the file' },
             start_line: { type: 'integer', description: '1-based start line (default 1)' },
-            end_line: { type: 'integer', description: '1-based inclusive end line (default start_line + 300)' },
+            end_line: { type: 'integer', description: '1-based inclusive end line (default start_line + 249, max 400 lines per call)' },
           },
           required: ['path'],
         },
@@ -205,16 +208,30 @@ function getToolSchemas(mode) {
       type: 'function',
       function: {
         name: 'edit_file',
-        description: 'Replace exact text inside an existing workspace file.',
+        description:
+          'Replace exact text inside an existing workspace file. Supports either a single target/replacement pair or an `edits` array for multiple replacements in one call.',
         parameters: {
           type: 'object',
           properties: {
             path: { type: 'string', description: 'Relative path to the file' },
-            target: { type: 'string', description: 'Exact existing text to replace' },
-            replacement: { type: 'string', description: 'Replacement text' },
+            target: { type: 'string', description: 'Exact existing text to replace (single-edit mode)' },
+            replacement: { type: 'string', description: 'Replacement text (single-edit mode)' },
             replace_all: { type: 'boolean', description: 'Replace all occurrences (default false)' },
+            edits: {
+              type: 'array',
+              description: 'Optional batch edits to apply sequentially in one call',
+              items: {
+                type: 'object',
+                properties: {
+                  target: { type: 'string' },
+                  replacement: { type: 'string' },
+                  replace_all: { type: 'boolean' },
+                },
+                required: ['target', 'replacement'],
+              },
+            },
           },
-          required: ['path', 'target', 'replacement'],
+          required: ['path'],
         },
       },
     },
@@ -249,6 +266,7 @@ async function runGrep(workspaceRoot, relOrAbsPath, query, isRegex, maxResults) 
   const limit = Math.min(120, Math.max(1, Number(maxResults) || 60))
 
   try {
+    const isDirTarget = fs.existsSync(absPath) && fs.statSync(absPath).isDirectory()
     const rgArgs = [
       '--line-number',
       '--no-heading',
@@ -259,6 +277,17 @@ async function runGrep(workspaceRoot, relOrAbsPath, query, isRegex, maxResults) 
       '--max-filesize',
       '1M',
     ]
+    if (isDirTarget) {
+      rgArgs.push(
+        '--glob', '!vendor/**',
+        '--glob', '!third_party/**',
+        '--glob', '!node_modules/**',
+        '--glob', '!dist/**',
+        '--glob', '!build/**',
+        '--glob', '!*.min.js',
+        '--glob', '!*.min.css',
+      )
+    }
     if (!isRegex) rgArgs.push('--fixed-strings')
     rgArgs.push('--', String(query), absPath)
     const { stdout } = await execFileAsync('rg', rgArgs, {
@@ -485,8 +514,20 @@ async function executeLocalTool({ name, args, workspaceRoot, mode, tracker, abor
     const allLines = buf.toString('utf8').split(/\r?\n/)
     const total = allLines.length
     const start = Math.max(1, Number(args.start_line) || 1)
-    const maxLines = 350
-    const end = Math.min(total, Math.max(start, Number(args.end_line) || start + maxLines - 1), start + maxLines - 1)
+    const defaultSpan = 250
+    const maxSpan = 400
+    const requestedEnd = Number(args.end_line) || start + defaultSpan - 1
+    const end = Math.min(total, Math.max(start, requestedEnd), start + maxSpan - 1)
+
+    const rangeKey = `${relPath}:${start}-${end}`
+    const prevRead = tracker.readRanges?.get(rangeKey)
+    if (prevRead && prevRead.mtimeMs === stat.mtimeMs) {
+      return `[缓存提示] 你已在本任务第 ${prevRead.turn} 轮读取过 ${relPath} (lines ${start}-${end} of ${total})，且该文件此后未被修改。请直接参考上文内容，不要重复读取相同行段。`
+    }
+    if (tracker.readRanges) {
+      tracker.readRanges.set(rangeKey, { mtimeMs: stat.mtimeMs, turn: tracker.currentTurn || 1 })
+    }
+
     tracker.filesRead.add(relPath)
     const body = allLines
       .slice(start - 1, end)
@@ -502,27 +543,50 @@ async function executeLocalTool({ name, args, workspaceRoot, mode, tracker, abor
     fs.mkdirSync(path.dirname(absPath), { recursive: true })
     fs.writeFileSync(absPath, content, 'utf8')
     tracker.filesModified.add(relPath)
+    if (tracker.readRanges) {
+      for (const k of tracker.readRanges.keys()) {
+        if (k.startsWith(`${relPath}:`)) tracker.readRanges.delete(k)
+      }
+    }
     return `已写入 ${relPath}（${content.length} 字符，${content.split(/\r?\n/).length} 行）。`
   }
 
   if (name === 'edit_file') {
     const { absPath, relPath } = resolveSafePath(workspaceRoot, args.path)
     if (!fs.existsSync(absPath)) return `错误：文件不存在 ${relPath}`
-    const target = String(args.target ?? '')
-    const replacement = String(args.replacement ?? '')
-    if (!target) return '错误：target 不能为空'
-    const original = fs.readFileSync(absPath, 'utf8')
-    const occurrences = original.split(target).length - 1
-    if (occurrences === 0) return `错误：在 ${relPath} 中未找到精确匹配的 target 文本，请先 read_file 核对。`
-    if (occurrences > 1 && !args.replace_all) {
-      return `错误：target 在 ${relPath} 中出现了 ${occurrences} 次，请补充上下文或传 replace_all: true。`
+    const editList =
+      Array.isArray(args.edits) && args.edits.length > 0
+        ? args.edits
+        : [{ target: args.target, replacement: args.replacement, replace_all: args.replace_all }]
+
+    let updated = fs.readFileSync(absPath, 'utf8')
+    let totalReplaced = 0
+    for (let i = 0; i < editList.length; i++) {
+      const item = editList[i] || {}
+      const target = String(item.target ?? '')
+      const replacement = String(item.replacement ?? '')
+      const replaceAll = Boolean(item.replace_all)
+      if (!target) return `错误：第 ${i + 1} 处 edit 的 target 不能为空`
+      const occurrences = updated.split(target).length - 1
+      if (occurrences === 0) {
+        return `错误：在 ${relPath} 中未找到第 ${i + 1} 处精确匹配的 target 文本（未写入任何修改），请先 read_file 核对。`
+      }
+      if (occurrences > 1 && !replaceAll) {
+        return `错误：第 ${i + 1} 处 target 在 ${relPath} 中出现了 ${occurrences} 次（未写入任何修改），请补充上下文或传 replace_all: true。`
+      }
+      updated = replaceAll
+        ? updated.split(target).join(replacement)
+        : updated.replace(target, replacement)
+      totalReplaced += replaceAll ? occurrences : 1
     }
-    const updated = args.replace_all
-      ? original.split(target).join(replacement)
-      : original.replace(target, replacement)
     fs.writeFileSync(absPath, updated, 'utf8')
     tracker.filesModified.add(relPath)
-    return `已更新 ${relPath}（替换 ${args.replace_all ? occurrences : 1} 处）。`
+    if (tracker.readRanges) {
+      for (const k of tracker.readRanges.keys()) {
+        if (k.startsWith(`${relPath}:`)) tracker.readRanges.delete(k)
+      }
+    }
+    return `已更新 ${relPath}（共替换 ${totalReplaced} 处）。`
   }
 
   if (name === 'run_command') {
@@ -544,6 +608,61 @@ export class LocalWorkerManager {
   constructor(store) {
     this.store = store
     this.activeTasks = new Map()
+    this.sessions = new Map() // id -> { id, workspace, model, mode, messages, readRanges, updatedAt }
+    this.maxSessions = 15
+  }
+
+  _saveSession(taskId, sessionData) {
+    if (!taskId || !sessionData || !Array.isArray(sessionData.messages)) return
+    if (this.sessions.has(taskId)) this.sessions.delete(taskId)
+    this.sessions.set(taskId, {
+      ...sessionData,
+      updatedAt: Date.now(),
+    })
+    while (this.sessions.size > this.maxSessions) {
+      const oldestKey = this.sessions.keys().next().value
+      this.sessions.delete(oldestKey)
+    }
+  }
+
+  hasSession(taskId) {
+    return this.sessions.has(taskId)
+  }
+
+  listRecentTasks(limit = 12, sessionId = null) {
+    const active = this.listActiveTasks(sessionId).map((t) => ({
+      id: t.id,
+      status: t.status,
+      model: t.model,
+      mode: t.mode,
+      elapsedMs: t.elapsedMs,
+      turns: `${t.currentTurn}/${t.maxTurns}`,
+      toolCallsCount: t.toolCallsCount,
+      filesModified: t.filesModified || [],
+      latestAction: t.latestAction || '',
+      taskPreview: t.taskPreview || '',
+      resumable: false,
+    }))
+    const activeIds = new Set(active.map((t) => t.id))
+    const history = this.store.loadHistory().tasks || []
+    const past = history
+      .filter((t) => !activeIds.has(t.id) && (!sessionId || !t.sessionId || t.sessionId === sessionId))
+      .slice(0, Math.max(1, limit - active.length))
+      .map((t) => ({
+        id: t.id,
+        status: t.status,
+        model: t.model,
+        mode: t.mode,
+        elapsedMs: t.elapsedMs || 0,
+        turns: `${t.currentTurn || 0}/${t.maxTurns || 0}`,
+        toolCallsCount: t.toolCallsCount || 0,
+        filesModified: t.filesModified || [],
+        hitMaxTurns: Boolean(t.hitMaxTurns),
+        error: t.error || null,
+        taskPreview: t.taskPreview || '',
+        resumable: this.sessions.has(t.id),
+      }))
+    return [...active, ...past]
   }
 
   listActiveTasks(sessionId = null) {
@@ -572,25 +691,39 @@ export class LocalWorkerManager {
     maxTurns,
     directCompletion = false,
     systemHint = '',
+    resumeTaskId = '',
+    reasoningEffort = '',
     sessionId = '',
     source = 'orchestrator',
     externalSignal = null,
   }) {
     const cfg = this.store.loadConfig()
-    const chosenModel = String(model || cfg.selectedModel || cfg.cachedModels?.[0]?.id || '').trim()
+    const priorSession = resumeTaskId ? this.sessions.get(String(resumeTaskId).trim()) : null
+    if (resumeTaskId && !priorSession) {
+      throw new Error(
+        `无法原地续跑：内存中未找到会话 ${resumeTaskId}（可能已过期或插件已重启）。请直接用 local_proxy_dispatch 发起新任务。`,
+      )
+    }
+
+    const chosenModel = String(
+      model || priorSession?.model || cfg.selectedModel || cfg.cachedModels?.[0]?.id || '',
+    ).trim()
     if (!chosenModel) {
       throw new Error('尚未选择本地模型。请先点击输入框下方「代理」→「设置」填入 API 地址并选择可用模型。')
     }
 
     const ceiling = permissionCeiling || cfg.permissionMode
-    const effectiveMode = directCompletion ? 'direct' : clampPermissionMode(mode || ceiling, ceiling)
+    const effectiveMode = directCompletion
+      ? 'direct'
+      : clampPermissionMode(mode || priorSession?.mode || ceiling, ceiling)
 
     let resolvedWorkspace = ''
     if (!directCompletion) {
-      if (!workspace || !String(workspace).trim()) {
+      const wsRaw = String(workspace || priorSession?.workspace || '').trim()
+      if (!wsRaw) {
         throw new Error('非直聊模式下无法确定工作区路径，请传入 workspace 绝对路径。')
       }
-      resolvedWorkspace = path.resolve(String(workspace).trim())
+      resolvedWorkspace = path.resolve(wsRaw)
       if (!fs.existsSync(resolvedWorkspace) || !fs.statSync(resolvedWorkspace).isDirectory()) {
         throw new Error(`工作区目录不存在或不可访问: ${resolvedWorkspace}`)
       }
@@ -598,7 +731,8 @@ export class LocalWorkerManager {
 
     const effectiveMaxTurns = directCompletion
       ? 1
-      : Math.min(40, Math.max(1, Number(maxTurns) || cfg.maxTurns || 16))
+      : Math.min(50, Math.max(1, Number(maxTurns) || cfg.maxTurns || 20))
+    const effectiveEffort = String(reasoningEffort || cfg.reasoningEffort || '').trim()
 
     const taskId = `lp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`
     const controller = new AbortController()
@@ -615,20 +749,27 @@ export class LocalWorkerManager {
       commandsRun: [],
       steps: [],
       thinkingChunks: [],
+      readRanges: priorSession?.readRanges ? new Map(priorSession.readRanges) : new Map(),
+      currentTurn: 0,
       promptTokens: 0,
       completionTokens: 0,
     }
 
+    const taskText = String(
+      task || (priorSession ? '请基于上文已定位的上下文直接完成剩余修改并运行验证，输出简洁最终汇报。' : ''),
+    ).trim()
+
     const liveRecord = {
       id: taskId,
+      resumedFrom: priorSession ? priorSession.id : null,
       sessionId: sessionId || '',
       source,
       status: 'running',
       model: chosenModel,
       mode: effectiveMode,
       workspace: resolvedWorkspace,
-      taskPreview: String(task).trim().slice(0, 180),
-      taskFull: String(task).trim(),
+      taskPreview: taskText.slice(0, 180),
+      taskFull: taskText,
       startedAt: new Date(startedAtMs).toISOString(),
       startedAtMs,
       finishedAt: null,
@@ -636,7 +777,9 @@ export class LocalWorkerManager {
       currentTurn: 0,
       maxTurns: effectiveMaxTurns,
       toolCallsCount: 0,
-      latestAction: '等待本地模型响应（首次切换模型时 llama-swap 正在加载）...',
+      latestAction: priorSession
+        ? `原地续跑 ${priorSession.id}（复用本地 KV Cache）...`
+        : '等待本地模型响应（首次切换模型时 llama-swap 正在加载）...',
       filesRead: [],
       filesModified: [],
       commandsRun: [],
@@ -644,58 +787,76 @@ export class LocalWorkerManager {
       thinking: '',
       finalReport: '',
       error: null,
+      hitMaxTurns: false,
+      resumable: false,
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       estimatedSavedCloudTokens: 0,
     }
 
     this.activeTasks.set(taskId, { record: liveRecord, controller })
 
+    let messages = []
+    let sessionMessagesForResume = null
+
     try {
-      const systemParts = [
-        '你是主控 AI（Orchestrator）委派的本地执行代理（Local Proxy Worker）。',
-        '你的目标：自主高效地完成子任务，并向主控 AI 输出高密度、结构化、精准、无废话的最终汇报，从而帮用户最大限度节省云端 Token。',
-      ]
-      if (!directCompletion) {
-        systemParts.push(
-          `当前工作区根目录: ${resolvedWorkspace}`,
-          `当前权限级别: ${effectiveMode} (${
-            effectiveMode === 'read_only'
-              ? '仅可只读浏览/搜索文件'
-              : effectiveMode === 'edit_files'
-                ? '可读写与修改工作区文件，不可执行终端命令'
-                : '可读写文件并执行终端命令验证'
-          })`,
-          '执行要求：',
-          '1. 善用工具获取准确事实，不要凭空猜测文件名或行号。',
-          '2. 避免一次性读取不相关的大文件；先定位再精读。',
-          '3. 若修改了文件，尽量复核修改结果；若允许执行命令，可运行针对性验证。',
-          '4. 完成后直接给出最终汇报：核心结论、关键证据（含文件路径与行号）、修改清单或验证结果、遗留风险（如有）。',
-        )
+      if (priorSession) {
+        // Preserve exact prior message prefix so Strata/llama.cpp KV cache hits ~98%
+        messages = priorSession.messages.map((m) => ({ ...m }))
+        const followUpParts = [taskText]
+        if (systemHint && String(systemHint).trim()) {
+          followUpParts.push(`\n补充要求：\n${String(systemHint).trim()}`)
+        }
+        messages.push({ role: 'user', content: followUpParts.join('\n') })
       } else {
-        systemParts.push('当前为纯文本直出模式，请直接、清晰、简洁地完成任务并输出最终结果。')
-      }
-      if (cfg.systemPromptExtra && cfg.systemPromptExtra.trim()) {
-        systemParts.push(`用户补充规则：\n${cfg.systemPromptExtra.trim()}`)
-      }
-      if (systemHint && String(systemHint).trim()) {
-        systemParts.push(`本次任务补充说明：\n${String(systemHint).trim()}`)
-      }
+        const systemParts = [
+          '你是主控 AI（Orchestrator）委派的本地执行代理（Local Proxy Worker）。',
+          '你的目标：自主高效地完成子任务，并向主控 AI 输出高密度、结构化、精准、无废话的最终汇报，从而帮用户最大限度节省云端 Token。',
+        ]
+        if (!directCompletion) {
+          systemParts.push(
+            `当前工作区根目录: ${resolvedWorkspace}`,
+            `当前权限级别: ${effectiveMode} (${
+              effectiveMode === 'read_only'
+                ? '仅可只读浏览/搜索文件'
+                : effectiveMode === 'edit_files'
+                  ? '可读写与修改工作区文件，不可执行终端命令'
+                  : '可读写文件并执行终端命令验证'
+            })`,
+            '执行要求：',
+            '1. 善用工具获取准确事实，不要凭空猜测文件名或行号。',
+            '2. 严禁扫描或读取 vendor/、node_modules/、dist/、*.min.js 等第三方打包大文件（除非任务明确要求）。',
+            '3. 避免重复读取同一文件的相同行段；修改类任务请尽快收敛：定位目标行号后立即动手 edit_file / write_file，同一文件多处改动尽量通过 edit_file 的 edits 数组或单轮并行工具调用完成。',
+            '4. 若修改了文件，尽量复核修改结果；若允许执行命令，可运行针对性验证。',
+            '5. 完成后直接给出最终汇报：核心结论、关键证据（含文件路径与行号）、修改清单或验证结果、遗留风险（如有）。',
+          )
+        } else {
+          systemParts.push('当前为纯文本直出模式，请直接、清晰、简洁地完成任务并输出最终结果。')
+        }
+        if (cfg.systemPromptExtra && cfg.systemPromptExtra.trim()) {
+          systemParts.push(`用户补充规则：\n${cfg.systemPromptExtra.trim()}`)
+        }
+        if (systemHint && String(systemHint).trim()) {
+          systemParts.push(`本次任务补充说明：\n${String(systemHint).trim()}`)
+        }
 
-      const userParts = [String(task).trim()]
-      if (!directCompletion && Array.isArray(contextFiles) && contextFiles.length > 0) {
-        userParts.push(`\n建议优先关注的参考文件：\n${contextFiles.map((f) => `- ${f}`).join('\n')}`)
-      }
+        const userParts = [taskText]
+        if (!directCompletion && Array.isArray(contextFiles) && contextFiles.length > 0) {
+          userParts.push(`\n建议优先关注的参考文件：\n${contextFiles.map((f) => `- ${f}`).join('\n')}`)
+        }
 
-      const messages = [
-        { role: 'system', content: systemParts.join('\n') },
-        { role: 'user', content: userParts.join('\n') },
-      ]
+        messages = [
+          { role: 'system', content: systemParts.join('\n') },
+          { role: 'user', content: userParts.join('\n') },
+        ]
+      }
 
       const tools = directCompletion ? [] : getToolSchemas(effectiveMode)
       let finalAnswer = ''
+      let hitMaxTurns = false
 
       for (let turn = 1; turn <= effectiveMaxTurns; turn++) {
         liveRecord.currentTurn = turn
+        tracker.currentTurn = turn
         liveRecord.latestAction =
           turn === 1
             ? `第 ${turn}/${effectiveMaxTurns} 轮：请求本地模型 ${chosenModel}...`
@@ -707,15 +868,23 @@ export class LocalWorkerManager {
           temperature: cfg.temperature,
           max_tokens: cfg.maxTokens,
         }
-        if (cfg.reasoningEffort) {
-          payload.reasoning_effort = cfg.reasoningEffort
+        if (effectiveEffort) {
+          payload.reasoning_effort = effectiveEffort
         }
         if (tools.length > 0) {
           payload.tools = tools
           payload.tool_choice = 'auto'
         }
 
-        const res = await chatCompletion(cfg, payload, controller.signal)
+        const res = await chatCompletion(cfg, payload, controller.signal, (prog) => {
+          const parts = []
+          if (prog.thinkingChars > 0) parts.push(`思考 ${(prog.thinkingChars / 1000).toFixed(1)}K`)
+          if (prog.contentChars > 0) parts.push(`正文 ${(prog.contentChars / 1000).toFixed(1)}K`)
+          if (prog.toolCallCount > 0) parts.push(`工具调用 ${prog.toolCallCount}`)
+          if (parts.length > 0) {
+            liveRecord.latestAction = `第 ${turn}/${effectiveMaxTurns} 轮：流式生成中（${parts.join(' · ')}）...`
+          }
+        })
         const pTok = res.usage.promptTokens || estimateTokens(JSON.stringify(messages))
         const cTok =
           res.usage.completionTokens ||
@@ -746,6 +915,8 @@ export class LocalWorkerManager {
         if (toolCalls.length === 0 || directCompletion) {
           finalAnswer = cfg.stripThinking ? cleanedWithoutXml || rawContent.trim() : rawContent.trim()
           if (!finalAnswer && turnThought) finalAnswer = turnThought
+          messages.push({ role: 'assistant', content: finalAnswer || '' })
+          sessionMessagesForResume = messages
           break
         }
 
@@ -755,7 +926,25 @@ export class LocalWorkerManager {
           tool_calls: toolCalls,
         })
 
-        for (const call of toolCalls) {
+        const remainingAfterThisTurn = effectiveMaxTurns - turn
+        let budgetNudge = ''
+        if (!directCompletion) {
+          if (effectiveMode !== 'read_only' && tracker.filesModified.size === 0) {
+            if (effectiveMaxTurns >= 5 && remainingAfterThisTurn === 3) {
+              budgetNudge =
+                '\n\n[Orchestrator 预算提醒：仅剩 3 轮工具额度，且尚未修改任何文件。请立即停止继续泛读，基于已掌握信息直接执行 edit_file / write_file 并运行验证！]'
+            } else if (effectiveMaxTurns >= 3 && remainingAfterThisTurn === 1) {
+              budgetNudge =
+                '\n\n[Orchestrator 最后 1 轮提醒：下一轮是最后一次工具调用机会，请立刻落地剩余修改或运行验证命令！]'
+            }
+          } else if (effectiveMode === 'read_only' && effectiveMaxTurns >= 4 && remainingAfterThisTurn === 1) {
+            budgetNudge =
+              '\n\n[Orchestrator 最后 1 轮提醒：下一轮是最后一次工具调用机会，请完成最后核对并准备输出精简结构化汇报。]'
+          }
+        }
+
+        for (let ci = 0; ci < toolCalls.length; ci++) {
+          const call = toolCalls[ci]
           const fnName = call?.function?.name || 'unknown'
           let parsedArgs = {}
           try {
@@ -802,15 +991,25 @@ export class LocalWorkerManager {
           liveRecord.filesModified = [...tracker.filesModified]
           liveRecord.commandsRun = tracker.commandsRun
 
+          const isLastToolInTurn = ci === toolCalls.length - 1
+          const attachNudge =
+            isLastToolInTurn &&
+            budgetNudge &&
+            (effectiveMode === 'read_only' || tracker.filesModified.size === 0)
+          const contentStr = String(toolResult).slice(0, 27500) + (attachNudge ? budgetNudge : '')
+
           messages.push({
             role: 'tool',
             tool_call_id: call.id || `call_${turn}_${liveRecord.toolCallsCount}`,
             name: fnName,
-            content: String(toolResult).slice(0, 28000),
+            content: contentStr,
           })
         }
 
+        sessionMessagesForResume = messages.map((m) => ({ ...m }))
+
         if (turn === effectiveMaxTurns && !finalAnswer) {
+          hitMaxTurns = true
           liveRecord.latestAction = '达到最大步数，正在生成最终汇报...'
           messages.push({
             role: 'user',
@@ -823,8 +1022,8 @@ export class LocalWorkerManager {
             temperature: cfg.temperature,
             max_tokens: cfg.maxTokens,
           }
-          if (cfg.reasoningEffort) {
-            wrapPayload.reasoning_effort = cfg.reasoningEffort
+          if (effectiveEffort) {
+            wrapPayload.reasoning_effort = effectiveEffort
           }
           const wrapRes = await chatCompletion(cfg, wrapPayload, controller.signal)
           tracker.promptTokens += wrapRes.usage.promptTokens || 0
@@ -833,6 +1032,17 @@ export class LocalWorkerManager {
           const { cleaned: cleanedWrap } = extractThinking(rawWrap)
           finalAnswer = (cfg.stripThinking ? cleanedWrap : rawWrap.trim()) || rawWrap.trim()
         }
+      }
+
+      if (!directCompletion && sessionMessagesForResume && sessionMessagesForResume.length > 0) {
+        this._saveSession(taskId, {
+          id: taskId,
+          workspace: resolvedWorkspace,
+          model: chosenModel,
+          mode: effectiveMode,
+          messages: sessionMessagesForResume,
+          readRanges: new Map(tracker.readRanges),
+        })
       }
 
       const elapsedMs = Date.now() - startedAtMs
@@ -845,6 +1055,8 @@ export class LocalWorkerManager {
         finishedAt: new Date().toISOString(),
         elapsedMs,
         latestAction: '已完成',
+        hitMaxTurns,
+        resumable: this.sessions.has(taskId),
         filesRead: [...tracker.filesRead],
         filesModified: [...tracker.filesModified],
         commandsRun: tracker.commandsRun,
@@ -861,6 +1073,16 @@ export class LocalWorkerManager {
       this.store.recordTask(finalRecord)
       return finalRecord
     } catch (err) {
+      if (!directCompletion && sessionMessagesForResume && sessionMessagesForResume.length > 0) {
+        this._saveSession(taskId, {
+          id: taskId,
+          workspace: resolvedWorkspace,
+          model: chosenModel,
+          mode: effectiveMode,
+          messages: sessionMessagesForResume,
+          readRanges: new Map(tracker.readRanges),
+        })
+      }
       const elapsedMs = Date.now() - startedAtMs
       const isCancelled = controller.signal.aborted
       const errMsg = err?.message || String(err)
@@ -870,6 +1092,7 @@ export class LocalWorkerManager {
         finishedAt: new Date().toISOString(),
         elapsedMs,
         latestAction: isCancelled ? '已终止' : `执行失败: ${errMsg.slice(0, 80)}`,
+        resumable: this.sessions.has(taskId),
         filesRead: [...tracker.filesRead],
         filesModified: [...tracker.filesModified],
         commandsRun: tracker.commandsRun,
@@ -894,7 +1117,7 @@ export class LocalWorkerManager {
 
 export function formatReportForOrchestrator(record) {
   const lines = [
-    `[Local Proxy Report | id=${record.id}]`,
+    `[Local Proxy Report | id=${record.id}${record.resumedFrom ? ` | resumed=${record.resumedFrom}` : ''}]`,
     `Model: ${record.model} | Mode: ${record.mode} | Turns: ${record.currentTurn}/${record.maxTurns} | ToolCalls: ${record.toolCallsCount} | Time: ${(record.elapsedMs / 1000).toFixed(1)}s | LocalTokens: ${record.usage.totalTokens}`,
   ]
   if (record.filesModified.length > 0) {
@@ -910,6 +1133,11 @@ export function formatReportForOrchestrator(record) {
       `Commands (${record.commandsRun.length}): ${record.commandsRun
         .map((c) => `\`${c.command.slice(0, 60)}\` (exit ${c.exitCode})`)
         .join('; ')}`,
+    )
+  }
+  if (record.hitMaxTurns && record.resumable) {
+    lines.push(
+      `[可原地续跑] 本任务已达轮次上限，可用 \`local_proxy_dispatch({ resume_task_id: "${record.id}", task: "继续完成剩余修改并运行验证" })\` 复用本地 KV Cache 无损接续。`,
     )
   }
   lines.push('', record.finalReport)
