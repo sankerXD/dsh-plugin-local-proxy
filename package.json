@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-local-proxy",
-  "version": "1.0.0",
-  "description": "Local LLM proxy & orchestrator for DeepSeek Harness (DSH Next): adds a per-session「代理」button next to「记忆」, connects to llama-swap or any OpenAI-compatible local API, auto-fetches models, and dispatches heavy subtasks to local models with a sandboxed tool loop to save cloud tokens.",
+  "version": "1.0.1",
+  "description": "本地大模型代理编排插件：在输入框模型选择器旁新增「代理」按钮，接入 llama-swap / Ollama / vLLM / LM Studio 或任意 OpenAI 兼容 API，将读代码、改文件、跑命令等重上下文子任务派发给本地模型执行并汇报精简结果，大幅节省云端 Token。",
   "type": "module",
   "main": "./src/index.js",
   "exports": {

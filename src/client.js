@@ -1,6 +1,6 @@
 /**
  * dsh-plugin-local-proxy —— 浏览器半边：
- * 1. 输入框下方「记忆」旁新增「代理」按钮（slot: conversation.input.right, order: 18）；
+ * 1. 输入框底部模型选择器左侧新增「代理」按钮（slot: conversation.input.right, order: 18）；
  * 2. 点击弹出浮层（portal 到 document.body），内置「模型 / 记录 / 设置」三页；
  * 3. 同时注册到 DSH 设置页「本地代理」（slot: settings.section），提供宽屏设置与任务追踪。
  *
@@ -268,7 +268,7 @@ window.__ModuleLoader__.load({
               className: 'dlp_input mono dlp_grow',
               type: showKey ? 'text' : 'password',
               value: apiKey,
-              placeholder: cfg.hasApiKey ? `已保存 (${cfg.apiKeyMasked})，留空保持不变` : '无需鉴权可留空',
+              placeholder: cfg.hasApiKey ? '已保存 API Key（留空保持不变）' : '无需鉴权可留空',
               onChange: (e) => setApiKey(e.target.value),
             }),
             h(
@@ -1074,7 +1074,7 @@ window.__ModuleLoader__.load({
         return () => style.remove()
       }, 'dsh-plugin-local-proxy: styles')
 
-      // 1) 输入框「记忆」旁新增「代理」按钮（记忆是 order: 20，这里用 order: 18 紧挨着它左边）
+      // 1) 输入框底部模型选择器左侧新增「代理」按钮
       ctx.effect(
         () =>
           ctx.slots.inject('conversation.input.right', () =>

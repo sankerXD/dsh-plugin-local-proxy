@@ -85,15 +85,10 @@ export class LocalProxyStore {
 
   toPublicConfig(cfg) {
     const key = String(cfg.apiKey || '')
-    const masked = !key
-      ? ''
-      : key.length <= 8
-        ? '••••••••'
-        : `${key.slice(0, 4)}••••${key.slice(-4)}`
     return {
       baseUrl: cfg.baseUrl,
       hasApiKey: key.length > 0,
-      apiKeyMasked: masked,
+      apiKeyMasked: key.length > 0 ? '••••••••' : '',
       selectedModel: cfg.selectedModel,
       permissionMode: cfg.permissionMode,
       maxTurns: cfg.maxTurns,

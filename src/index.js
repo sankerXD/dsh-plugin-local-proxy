@@ -1,11 +1,11 @@
 /**
  * dsh-plugin-local-proxy —— DeepSeek Harness 本地大模型代理编排器（宿主层）。
  *
- * - 在输入框「记忆」旁提供「代理」按钮（见 src/client.js）；
+ * - 在输入框底部工具栏提供「代理」按钮（见 src/client.js）；
  * - 按 sessionId 隔离开启状态；关闭时 0 注入，开启后每轮通过 systemPrompt.context
  *   注入固定简短指令（前缀缓存友好）；
  * - 注册原生工具 `local_proxy_dispatch` 与 `local_proxy_models`，让主控模型将重上下文
- *   子任务下放给本地模型（如 llama-swap 托管的 Qwen3.8 Flash / Qwen4）跑完工具循环后
+ *   子任务下放给本地模型（如 llama-swap / Ollama / vLLM 等 OpenAI 兼容服务）跑完工具循环后
  *   返回精简结构化汇报，最大程度节省云端 Token；
  * - 提供 `/api/local-proxy/*` 接口（自带 loopback / 同源信任栅栏），供弹窗与设置页使用。
  *
@@ -140,7 +140,7 @@ function makeDispatchTool(store, workerManager) {
   return {
     name: 'local_proxy_dispatch',
     description:
-      '将重上下文子任务派发给用户配置的本地大模型（如 llama-swap 托管的 Qwen3.8 Flash / Qwen4）执行。本地模型自带沙箱工具循环（按当前会话权限上限：只读调研 / 读写文件 / 完整执行命令），可在不消耗云端 Token 的情况下自行读代码、搜索、改文件或跑命令，最后返回精简结构化汇报。',
+      '将重上下文子任务派发给用户配置的本地大模型（支持 llama-swap / Ollama / vLLM / LM Studio 或任意 OpenAI 兼容接口）执行。本地模型自带沙箱工具循环（按当前会话权限上限：只读调研 / 读写文件 / 完整执行命令），可在不消耗云端 Token 的情况下自行读代码、搜索、改文件或跑命令，最后返回精简结构化汇报。',
     parameters: {
       type: 'object',
       properties: {
