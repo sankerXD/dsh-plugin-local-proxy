@@ -707,6 +707,9 @@ export class LocalWorkerManager {
           temperature: cfg.temperature,
           max_tokens: cfg.maxTokens,
         }
+        if (cfg.reasoningEffort) {
+          payload.reasoning_effort = cfg.reasoningEffort
+        }
         if (tools.length > 0) {
           payload.tools = tools
           payload.tool_choice = 'auto'
@@ -814,16 +817,16 @@ export class LocalWorkerManager {
             content:
               '已达到工具调用上限。请不要再调用工具，直接根据目前已收集到的信息输出简洁、结构化的最终汇报，并指出尚未完成的部分（如有）。',
           })
-          const wrapRes = await chatCompletion(
-            cfg,
-            {
-              model: chosenModel,
-              messages,
-              temperature: cfg.temperature,
-              max_tokens: cfg.maxTokens,
-            },
-            controller.signal,
-          )
+          const wrapPayload = {
+            model: chosenModel,
+            messages,
+            temperature: cfg.temperature,
+            max_tokens: cfg.maxTokens,
+          }
+          if (cfg.reasoningEffort) {
+            wrapPayload.reasoning_effort = cfg.reasoningEffort
+          }
+          const wrapRes = await chatCompletion(cfg, wrapPayload, controller.signal)
           tracker.promptTokens += wrapRes.usage.promptTokens || 0
           tracker.completionTokens += wrapRes.usage.completionTokens || 0
           const rawWrap = String(wrapRes.message.content || '')

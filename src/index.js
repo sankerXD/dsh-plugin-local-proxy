@@ -405,6 +405,7 @@ export function makeHandler(store, workerManager, logger) {
         if (body.timeoutSec !== undefined) patch.timeoutSec = Number(body.timeoutSec)
         if (body.maxTokens !== undefined) patch.maxTokens = Number(body.maxTokens)
         if (body.temperature !== undefined) patch.temperature = Number(body.temperature)
+        if (typeof body.reasoningEffort === 'string') patch.reasoningEffort = body.reasoningEffort
         if (typeof body.stripThinking === 'boolean') patch.stripThinking = body.stripThinking
         if (typeof body.systemPromptExtra === 'string') patch.systemPromptExtra = body.systemPromptExtra
         store.saveConfig(patch)

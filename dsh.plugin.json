@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-local-proxy",
   "description": "在输入框底部新增「代理」开关：接入 llama-swap、Ollama、vLLM、LM Studio 或任意 OpenAI 兼容本地大模型，按会话开启任务下放编排模式（本地执行读代码/改文件/跑命令工具循环并汇报精简结果），大幅节省云端 Token。",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "entry": {
     "name": "dsh-plugin-local-proxy",
     "inject": [

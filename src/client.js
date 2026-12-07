@@ -164,8 +164,9 @@ window.__ModuleLoader__.load({
       const [clearKey, setClearKey] = useState(false)
       const [maxTurns, setMaxTurns] = useState(String(cfg.maxTurns ?? 16))
       const [timeoutSec, setTimeoutSec] = useState(String(cfg.timeoutSec ?? 300))
-      const [maxTokens, setMaxTokens] = useState(String(cfg.maxTokens ?? 4096))
-      const [temperature, setTemperature] = useState(String(cfg.temperature ?? 0.6))
+      const [maxTokens, setMaxTokens] = useState(String(cfg.maxTokens ?? 16384))
+      const [temperature, setTemperature] = useState(String(cfg.temperature ?? 1))
+      const [reasoningEffort, setReasoningEffort] = useState(String(cfg.reasoningEffort ?? ''))
       const [stripThinking, setStripThinking] = useState(cfg.stripThinking !== false)
       const [systemPromptExtra, setSystemPromptExtra] = useState(cfg.systemPromptExtra || '')
       const [busy, setBusy] = useState(false)
@@ -176,8 +177,9 @@ window.__ModuleLoader__.load({
         setBaseUrl(data.config.baseUrl || 'http://127.0.0.1:8080/v1')
         setMaxTurns(String(data.config.maxTurns ?? 16))
         setTimeoutSec(String(data.config.timeoutSec ?? 300))
-        setMaxTokens(String(data.config.maxTokens ?? 4096))
-        setTemperature(String(data.config.temperature ?? 0.6))
+        setMaxTokens(String(data.config.maxTokens ?? 16384))
+        setTemperature(String(data.config.temperature ?? 1))
+        setReasoningEffort(String(data.config.reasoningEffort ?? ''))
         setStripThinking(data.config.stripThinking !== false)
         setSystemPromptExtra(data.config.systemPromptExtra || '')
       }, [data?.config?.baseUrl, data?.config?.lastCheckedAt])
@@ -251,8 +253,9 @@ window.__ModuleLoader__.load({
             clearApiKey: clearKey,
             maxTurns: Number(maxTurns) || 16,
             timeoutSec: Number(timeoutSec) || 300,
-            maxTokens: Number(maxTokens) || 4096,
+            maxTokens: Number(maxTokens) || 16384,
             temperature: Number(temperature),
+            reasoningEffort,
             stripThinking,
             systemPromptExtra,
           })
@@ -377,7 +380,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dlp_field' },
-            h('label', { className: 'dlp_label' }, '单轮最大输出 Tokens'),
+            h('label', { className: 'dlp_label' }, '单轮最大输出 (最大 128K)'),
             h('input', {
               className: 'dlp_input',
               type: 'number',
@@ -401,6 +404,24 @@ window.__ModuleLoader__.load({
               value: temperature,
               onChange: (e) => setTemperature(e.target.value),
             }),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'dlp_field' },
+          h('label', { className: 'dlp_label' }, '思考等级 (Reasoning Effort)'),
+          h(
+            'select',
+            {
+              className: 'dlp_input',
+              value: reasoningEffort,
+              onChange: (e) => setReasoningEffort(e.target.value),
+            },
+            h('option', { value: '' }, '跟随服务端默认（推荐）'),
+            h('option', { value: 'none' }, '关闭思考 (none)'),
+            h('option', { value: 'low' }, '低 (low)'),
+            h('option', { value: 'medium' }, '中 (medium)'),
+            h('option', { value: 'high' }, '高 (high)'),
           ),
         ),
         h(

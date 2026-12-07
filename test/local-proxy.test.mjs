@@ -13,6 +13,7 @@ function makeTempDir(prefix) {
 
 function startMockLlamaSwap(expectedKey = 'test-secret-key') {
   let chatCalls = 0
+  let lastReasoningEffort
   let unloaded = false
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -60,6 +61,7 @@ function startMockLlamaSwap(expectedKey = 'test-secret-key') {
       for await (const c of req) chunks.push(c)
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       chatCalls += 1
+      lastReasoningEffort = body.reasoning_effort
 
       // First turn with tools: request read_file on hello.txt
       if (Array.isArray(body.tools) && body.tools.length > 0 && body.messages.length === 2) {
@@ -121,6 +123,7 @@ function startMockLlamaSwap(expectedKey = 'test-secret-key') {
       resolve({
         url: `http://127.0.0.1:${addr.port}/v1`,
         getChatCalls: () => chatCalls,
+        getLastReasoningEffort: () => lastReasoningEffort,
         close: () => new Promise((r) => server.close(r)),
       })
     })
@@ -296,13 +299,19 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     assert.equal(modelsResult.ok, true)
     assert.deepEqual(modelsResult.models, ['qwen4-test'])
 
-    // 7. Direct quick-test endpoint
+    // 7. Set reasoningEffort=medium and run direct quick-test endpoint
+    await fetch(`${apiBase}/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasoningEffort: 'medium' }),
+    })
     const qtRes = await fetch(`${apiBase}/quick-test`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 'sess-1', prompt: 'say ok' }),
     }).then((r) => r.json())
     assert.equal(qtRes.quickTestResult.reply, 'Direct OK')
+    assert.equal(mock.getLastReasoningEffort(), 'medium')
     assert.equal(qtRes.tasks.length, 2)
   } finally {
     await new Promise((r) => apiServer.close(r))

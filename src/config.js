@@ -11,8 +11,9 @@ export const DEFAULT_CONFIG = {
   permissionMode: 'edit_files', // 'read_only' | 'edit_files' | 'full_exec'
   maxTurns: 16,
   timeoutSec: 300,
-  maxTokens: 4096,
-  temperature: 0.6,
+  maxTokens: 16384,
+  temperature: 1,
+  reasoningEffort: '', // '' (server default) | 'none' | 'low' | 'medium' | 'high'
   stripThinking: true,
   systemPromptExtra: '',
   cachedModels: [],
@@ -26,6 +27,8 @@ export const PERMISSION_RANK = {
   edit_files: 2,
   full_exec: 3,
 }
+
+const VALID_REASONING_EFFORTS = new Set(['', 'none', 'low', 'medium', 'high'])
 
 export function clampPermissionMode(requested, ceiling) {
   const safeCeiling = PERMISSION_RANK[ceiling] ? ceiling : 'read_only'
@@ -71,11 +74,14 @@ export class LocalProxyStore {
     const next = { ...current, ...patch }
     next.maxTurns = Math.min(40, Math.max(1, Number(next.maxTurns) || 16))
     next.timeoutSec = Math.min(600, Math.max(15, Number(next.timeoutSec) || 300))
-    next.maxTokens = Math.min(131072, Math.max(256, Number(next.maxTokens) || 4096))
+    next.maxTokens = Math.min(131072, Math.max(256, Number(next.maxTokens) || 16384))
     next.temperature = Math.min(
       2,
-      Math.max(0, Number.isFinite(Number(next.temperature)) ? Number(next.temperature) : 0.6),
+      Math.max(0, Number.isFinite(Number(next.temperature)) ? Number(next.temperature) : 1),
     )
+    next.reasoningEffort = VALID_REASONING_EFFORTS.has(String(next.reasoningEffort || ''))
+      ? String(next.reasoningEffort || '')
+      : ''
     if (!PERMISSION_RANK[next.permissionMode]) {
       next.permissionMode = 'edit_files'
     }
@@ -95,6 +101,7 @@ export class LocalProxyStore {
       timeoutSec: cfg.timeoutSec,
       maxTokens: cfg.maxTokens,
       temperature: cfg.temperature,
+      reasoningEffort: cfg.reasoningEffort || '',
       stripThinking: Boolean(cfg.stripThinking),
       systemPromptExtra: cfg.systemPromptExtra || '',
       cachedModels: Array.isArray(cfg.cachedModels) ? cfg.cachedModels : [],
