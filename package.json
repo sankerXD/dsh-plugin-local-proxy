@@ -1,0 +1,52 @@
+{
+  "name": "dsh-plugin-local-proxy",
+  "version": "1.0.0",
+  "description": "Local LLM proxy & orchestrator for DeepSeek Harness (DSH Next): adds a per-session「代理」button next to「记忆」, connects to llama-swap or any OpenAI-compatible local API, auto-fetches models, and dispatches heavy subtasks to local models with a sandboxed tool loop to save cloud tokens.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "dsh.plugin.json",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "local-llm",
+    "llama-swap",
+    "orchestrator"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sankerXD/dsh-plugin-local-proxy.git"
+  },
+  "homepage": "https://github.com/sankerXD/dsh-plugin-local-proxy#readme",
+  "license": "MIT"
+}

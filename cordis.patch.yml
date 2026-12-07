@@ -1,0 +1,4 @@
+# dsh-plugin-local-proxy bundle mount declaration
+- insert:
+    - id: local-proxy
+      name: dsh-plugin-local-proxy
