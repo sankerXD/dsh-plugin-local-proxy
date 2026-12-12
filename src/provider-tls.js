@@ -14,7 +14,12 @@ function loadProviderCertificate() {
     if (error.code === 'ENOENT') return
     throw error
   }
-  if (cert.ca || !cert.subjectAltName || !cert.verify(cert.publicKey)) {
+  if (cert.ca) {
+    // A CA requires a separate explicit fingerprint, never implicitly trust arbitrary roots.
+    const pin = readFileSync(join(homedir(), '.dsh/local-proxy/provider-ca.sha256'), 'utf8').trim().toLowerCase()
+    if (pin !== cert.fingerprint256.replaceAll(':', '').toLowerCase() || !cert.verify(cert.publicKey))
+      throw Error('DSH provider CA fingerprint mismatch')
+  } else if (!cert.subjectAltName || !cert.verify(cert.publicKey)) {
     throw Error('Expected a self-signed server certificate with SAN, not a CA')
   }
   const pem = cert.toString()
