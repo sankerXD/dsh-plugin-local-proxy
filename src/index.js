@@ -13,6 +13,7 @@
  */
 
 import { DEFAULT_DATA_DIR, LocalProxyStore } from './config.js'
+import './provider-tls.js'
 import mcp from './mcp.cjs'
 const { connectDSH, fetchModels, unloadLlamaSwap, warmupModel } = mcp
 

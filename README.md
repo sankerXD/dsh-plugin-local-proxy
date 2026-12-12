@@ -4,7 +4,7 @@
 
 开启后，云端主模型负责拆解任务与最终验收，把耗上下文的重活（大范围代码检索与阅读、批量修改文件、写样板与单测、运行终端排查命令等）派发给你的本地大模型执行；本地模型在选定的工作区中自主完成多轮工具调用，最后只把精简结果汇报给主模型。
 
-## v1.2.0 · MCP
+## v1.2.1 · MCP
 
 DSH 保留「代理」按钮、会话权限和三个原生工具。通过 MCP SDK 的 InMemoryTransport 接入[共享执行器](https://github.com/sankerXD/antigravity-plugin-local-orchestrator/tree/68aa3ea2934e61746059f79e5848f2c93f226a66/src)，插件内完成握手与调用，无需额外进程或监听端口。各客户端独立保存配置和历史。原有配置目录不变。
 
@@ -80,3 +80,9 @@ npm test
 ## License
 
 MIT
+
+### 私有 HTTPS 证书
+
+将已核对的 PEM 公开证书放在运行 DSH 的用户目录 `~/.config/local-orchestrator/certs/<主机名>-<端口>.pem`，例如 `example.internal-8443.pem`。主机名或 IPv4 地址须在证书 SAN 中。接口地址需填写完整 HTTPS URL。不要复制私钥。
+
+DSH 内置的独立模型提供方不会经过 MCP。若确实希望 DSH 所在 Node 线程的默认 TLS 客户端也信任一张自签服务器证书，可在 `~/.dsh/local-proxy/provider-server.pem` 放置已核对的公开证书或指向它的软链接，然后重启 DSH。要求支持 tls.setDefaultCACertificates 的 Node 版本，证书须有 SAN 且 CA 为 FALSE。此设置只在插件加载后生效，覆盖该证书匹配的主机的所有端口，不修改系统钥匙串。删除该链接并重启可撤销。

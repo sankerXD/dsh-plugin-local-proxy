@@ -4,7 +4,7 @@ import { copyFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
-const revision = '68aa3ea2934e61746059f79e5848f2c93f226a66'
+const revision = '2fbdc3b6a3c825dced6af21473f9fb2d83cfb056'
 const cwd = path.resolve(process.argv[2] || '../antigravity-plugin-local-orchestrator')
 const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 if (git('rev-parse', 'HEAD') !== revision || git('status', '--porcelain')) {
