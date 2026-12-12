@@ -4,9 +4,9 @@
 
 开启后，云端主模型负责拆解任务与最终验收，把耗上下文的重活（大范围代码检索与阅读、批量修改文件、写样板与单测、运行终端排查命令等）派发给你的本地大模型执行；本地模型在选定的工作区中自主完成多轮工具调用，最后只把精简结果汇报给主模型。
 
-## v1.2.2 · MCP
+## v1.3.0 · MCP
 
-DSH 保留「代理」按钮、会话权限和三个原生工具。通过 MCP SDK 的 InMemoryTransport 接入[共享执行器](https://github.com/sankerXD/antigravity-plugin-local-orchestrator/tree/7f212e3e0d46439000241b4d58bd6606f97b9ac7/src)，插件内完成握手与调用，无需额外进程或监听端口。各客户端独立保存配置和历史。原有配置目录不变。
+DSH 保留「代理」按钮、会话权限和三个原生工具。通过 MCP SDK 的 InMemoryTransport 接入[共享执行器](https://github.com/sankerXD/antigravity-plugin-local-orchestrator/tree/3abc6c29cac07509c4a908bcd257b9c71464813c/src)，插件内完成握手与调用，无需额外进程或监听端口。各客户端独立保存配置和历史。原有配置目录不变。
 
 - 在 local_proxy_dispatch 中使用 analysis_files 进入单次只读分析，内部调用 local_analyze_files。例如：
 
@@ -86,3 +86,9 @@ MIT
 将已核对的 PEM 公开证书放在运行 DSH 的用户目录 `~/.config/local-orchestrator/certs/<主机名>-<端口>.pem`，例如 `example.internal-8443.pem`。主机名或 IPv4 地址须在证书 SAN 中。接口地址需填写完整 HTTPS URL。不要复制私钥。
 
 DSH 内置的独立模型提供方不会经过 MCP。若确实希望 DSH 所在 Node 线程的默认 TLS 客户端也信任一张自签服务器证书，可在 `~/.dsh/local-proxy/provider-server.pem` 放置已核对的公开证书或指向它的软链接，然后重启 DSH。要求支持 tls.setDefaultCACertificates 的 Node 版本，自签服务器证书须有 SAN 且 CA 为 FALSE。若信任专用自签 CA，需额外在 `~/.dsh/local-proxy/provider-ca.sha256` 写入经可信渠道核对的 CA 证书 DER SHA-256（64 位十六进制，无冒号）。该线程会信任此 CA 签发的所有有效主机证书。此设置只在插件加载后生效，覆盖该证书匹配的主机的所有端口，不修改系统钥匙串。删除该链接并重启可撤销。
+
+### Web search and language / 联网搜索与语言
+
+The panel follows the language of the DSH page, falling back to the browser language. Chinese locales use Chinese and other locales use English. Delegated tool tasks can use Bing, GitHub Issues and Stack Overflow by default. Search and result reading share a limit of six lookups per dispatch. Disable search in advanced settings for sensitive projects. This switch does not restrict shell networking.
+
+面板优先跟随 DSH 页面语言，未提供时跟随浏览器语言。多轮任务默认允许使用 Bing、GitHub Issues 和 Stack Overflow，搜索与阅读合计每次派发最多 6 次。搜索词会发送给第三方，敏感项目请在高级设置关闭并保存。开关不限制终端联网。直聊和单次文件快照分析不调用联网工具。

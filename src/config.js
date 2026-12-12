@@ -15,6 +15,7 @@ export const DEFAULT_CONFIG = {
   maxTokens: 16384,
   temperature: 1,
   reasoningEffort: '', // '' (server default) | 'none' | 'low' | 'medium' | 'high' | 'xhigh'
+  webSearch: true,
   stripThinking: true,
   systemPromptExtra: '',
   cachedModels: [],
@@ -107,6 +108,7 @@ export class LocalProxyStore {
       maxTokens: cfg.maxTokens,
       temperature: cfg.temperature,
       reasoningEffort: cfg.reasoningEffort || '',
+      webSearch: cfg.webSearch !== false,
       stripThinking: Boolean(cfg.stripThinking),
       systemPromptExtra: cfg.systemPromptExtra || '',
       cachedModels: Array.isArray(cfg.cachedModels) ? cfg.cachedModels : [],

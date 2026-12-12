@@ -263,6 +263,11 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     assert.equal(okRes.config.hasApiKey, true)
     assert.equal(okRes.config.apiKeyMasked, '••••••••')
 
+    assert.equal(okRes.config.webSearch, true)
+    const disabled = await fetch(`${apiBase}/config`, {
+      method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({webSearch:false}),
+    }).then(r=>r.json())
+    assert.equal(disabled.config.webSearch, false)
     // 2b. Reveal saved API key on explicit user request
     const revRes = await fetch(`${apiBase}/reveal-key`, {
       method: 'POST',
@@ -292,6 +297,7 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     )
     assert.equal(toolResult.ok, true)
     assert.equal(toolResult.toolCallsCount, 1)
+    assert(!mock.getLastRequest().tools.some(t=>t.function.name==='web_search'))
     assert.match(toolResult.report, /HELLO_WORLD found/)
     assert.doesNotMatch(toolResult.report, /<think>/)
     assert.ok(toolResult.localTokens > 0)
@@ -544,6 +550,8 @@ test('v1.1.0: SSE streaming tool_calls, anti-reread, batch edit_file, vendor ign
     assert.equal(r1.resumable, true)
     assert.match(r1.report, /Updated A and B cleanly/)
     assert.equal(capturedRequests[0].stream, true)
+    for (const name of ['web_search','read_result'])
+      assert(capturedRequests[0].tools.some(t=>t.function.name===name))
     assert.equal(capturedRequests[0].reasoning_effort, 'low')
 
     // Verify vendor/ was excluded from find_files

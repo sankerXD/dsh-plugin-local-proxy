@@ -21,10 +21,25 @@ window.__ModuleLoader__.load({
     const inject = ['slots']
     const POP_W = 348
 
-    const PERM_OPTIONS = [
-      { id: 'read_only', label: '🔍 只读', desc: '仅读文件 / 搜索代码' },
-      { id: 'edit_files', label: '✏️ 读写', desc: '可读写并修改工作区文件' },
-      { id: 'full_exec', label: '⚡ 执行', desc: '读写文件 + 运行终端命令' },
+    function locale() {
+      return document.documentElement?.lang || document.body?.lang || globalThis.navigator?.language || 'zh'
+    }
+    const tr = (zh, en) => /^zh/i.test(locale()) ? zh : en
+    function useHostLocale() {
+      const [, update] = useState(locale)
+      useEffect(() => {
+        const refresh = () => update(locale())
+        const observer = new MutationObserver(refresh)
+        for (const node of [document.documentElement, document.body])
+          if (node) observer.observe(node, { attributes: true, attributeFilter: ['lang'] })
+        window.addEventListener('languagechange', refresh)
+        return () => { observer.disconnect(); window.removeEventListener('languagechange', refresh) }
+      }, [])
+    }
+    const permissionOptions = () => [
+      { id: 'read_only', label: tr("🔍 只读", "🔍 Read"), desc: tr("仅读文件 / 搜索代码", "Read files and search code") },
+      { id: 'edit_files', label: tr("✏️ 读写", "✏️ Edit"), desc: tr("可读写并修改工作区文件", "Read and edit workspace files") },
+      { id: 'full_exec', label: tr("⚡ 执行", "⚡ Run"), desc: tr("读写文件 + 运行终端命令", "Edit files and run commands") },
     ]
 
     const CSS = `
@@ -135,6 +150,19 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function progress(text) {
+      if (!text || tr(true, false)) return text;
+      if (text.startsWith("执行工具 ")) return "Running " + text.slice(5);
+      if (text.startsWith("等待本地模型")) return "Waiting for model…";
+      if (text.startsWith("初始化任务")) return "Starting task…";
+      if (text.startsWith("原地续跑")) return "Resuming task…";
+      if (text.startsWith("达到最大步数")) return "Step limit reached. Preparing report…";
+      return text.replace(/^第 (\d+\/\d+) 轮：请求本地模型 /, "Turn $1 · Calling ")
+        .replace(/^第 (\d+\/\d+) 轮：本地模型分析工具结果/, "Turn $1 · Reviewing results")
+        .replace(/^第 (\d+\/\d+) 轮：流式生成中（(.*)）/, (_, turn, parts) =>
+          "Turn " + turn + " · " + parts.replace("思考","Reasoning").replace("正文","Output").replace("工具调用","Calls"));
+    }
+
     function fmtNum(n) {
       const num = Number(n || 0)
       if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`
@@ -149,7 +177,7 @@ window.__ModuleLoader__.load({
     }
 
     function shortModel(id) {
-      if (!id) return '代理'
+      if (!id) return tr("代理", "Agent")
       return id.length > 16 ? `${id.slice(0, 15)}…` : id
     }
 
@@ -167,6 +195,7 @@ window.__ModuleLoader__.load({
       const [maxTokens, setMaxTokens] = useState(String(cfg.maxTokens ?? 16384))
       const [temperature, setTemperature] = useState(String(cfg.temperature ?? 1))
       const [reasoningEffort, setReasoningEffort] = useState(String(cfg.reasoningEffort ?? ''))
+      const [webSearch, setWebSearch] = useState(cfg.webSearch !== false)
       const [stripThinking, setStripThinking] = useState(cfg.stripThinking !== false)
       const [systemPromptExtra, setSystemPromptExtra] = useState(cfg.systemPromptExtra || '')
       const [busy, setBusy] = useState(false)
@@ -180,6 +209,7 @@ window.__ModuleLoader__.load({
         setMaxTokens(String(data.config.maxTokens ?? 16384))
         setTemperature(String(data.config.temperature ?? 1))
         setReasoningEffort(String(data.config.reasoningEffort ?? ''))
+        setWebSearch(data.config.webSearch !== false)
         setStripThinking(data.config.stripThinking !== false)
         setSystemPromptExtra(data.config.systemPromptExtra || '')
       }, [data?.config?.baseUrl, data?.config?.lastCheckedAt])
@@ -199,7 +229,7 @@ window.__ModuleLoader__.load({
             setApiKey(String(res?.apiKey || ''))
             setRevealedSavedKey(true)
           } catch (err) {
-            setNotice({ tone: 'err', text: `读取已保存 Key 失败：${err?.message || err}` })
+            setNotice({ tone: 'err', text: `${tr("读取已保存 Key 失败：", "Could not load saved key:")}${err?.message || err}` })
             return
           }
         }
@@ -208,7 +238,7 @@ window.__ModuleLoader__.load({
 
       const onTest = async () => {
         if (!baseUrl.trim()) {
-          setNotice({ tone: 'err', text: '请先填写本地 API 地址' })
+          setNotice({ tone: 'err', text: tr("请先填写本地 API 地址", "Enter the local API URL first") })
           return
         }
         setBusy(true)
@@ -227,16 +257,16 @@ window.__ModuleLoader__.load({
           setRevealedSavedKey(false)
           setClearKey(false)
           if (res.testResult?.ok) {
-            const tr = res.testResult
+            const testResult = res.testResult
             setNotice({
               tone: 'ok',
-              text: `✅ 连接成功（${tr.latencyMs}ms${tr.isLlamaSwap ? ' · llama-swap' : ''}），已自动获取 ${tr.modelCount} 个模型！`,
+              text: `${tr("✅ 连接成功（", "✅ Connected (")}${testResult.latencyMs}ms${testResult.isLlamaSwap ? ' · llama-swap' : ''}${tr("），已自动获取 ", "), found ")}${testResult.modelCount}${tr(" 个模型！", " models")}`,
             })
           } else {
-            setNotice({ tone: 'err', text: `❌ 连接失败：${res.testResult?.error || '未知错误'}` })
+            setNotice({ tone: 'err', text: `${tr("❌ 连接失败：", "❌ Connection failed:")}${res.testResult?.error || tr("未知错误", "Unknown error")}` })
           }
         } catch (err) {
-          setNotice({ tone: 'err', text: `❌ 请求异常：${err?.message || err}` })
+          setNotice({ tone: 'err', text: `${tr("❌ 请求异常：", "❌ Request failed:")}${err?.message || err}` })
         } finally {
           setBusy(false)
         }
@@ -256,6 +286,7 @@ window.__ModuleLoader__.load({
             maxTokens: Number(maxTokens) || 16384,
             temperature: Number(temperature),
             reasoningEffort,
+            webSearch,
             stripThinking,
             systemPromptExtra,
           })
@@ -264,9 +295,9 @@ window.__ModuleLoader__.load({
           setShowKey(false)
           setRevealedSavedKey(false)
           setClearKey(false)
-          setNotice({ tone: 'ok', text: '✅ 参数已保存' })
+          setNotice({ tone: 'ok', text: tr("✅ 参数已保存", "✅ Settings saved") })
         } catch (err) {
-          setNotice({ tone: 'err', text: `保存失败：${err?.message || err}` })
+          setNotice({ tone: 'err', text: `${tr("保存失败：", "Could not save:")}${err?.message || err}` })
         } finally {
           setBusy(false)
         }
@@ -278,7 +309,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dlp_field' },
-          h('label', { className: 'dlp_label' }, '本地 API 地址 (Base URL，支持 llama-swap / OpenAI 兼容)'),
+          h('label', { className: 'dlp_label' }, tr("本地 API 地址 (Base URL，支持 llama-swap / OpenAI 兼容)", "Local API URL (llama-swap or OpenAI compatible)")),
           h('input', {
             className: 'dlp_input mono',
             type: 'url',
@@ -290,7 +321,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dlp_field' },
-          h('label', { className: 'dlp_label' }, 'API Key（可选）'),
+          h('label', { className: 'dlp_label' }, tr("API Key（可选）", "API key (optional)")),
           h(
             'div',
             { className: 'dlp_row' },
@@ -298,7 +329,7 @@ window.__ModuleLoader__.load({
               className: 'dlp_input mono dlp_grow',
               type: showKey ? 'text' : 'password',
               value: apiKey,
-              placeholder: cfg.hasApiKey ? '已保存 API Key（留空保持不变）' : '无需鉴权可留空',
+              placeholder: cfg.hasApiKey ? tr("已保存 API Key（留空保持不变）", "Key saved. Leave blank to keep it") : tr("无需鉴权可留空", "Leave blank if not required"),
               onChange: (e) => {
                 setApiKey(e.target.value)
                 setRevealedSavedKey(false)
@@ -307,7 +338,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               { type: 'button', className: 'dlp_btn', onClick: onToggleShowKey },
-              showKey ? '隐藏' : '显示',
+              showKey ? tr("隐藏", "Hide") : tr("显示", "Show"),
             ),
           ),
           cfg.hasApiKey
@@ -319,14 +350,14 @@ window.__ModuleLoader__.load({
                   checked: clearKey,
                   onChange: (e) => setClearKey(e.target.checked),
                 }),
-                '保存时清除已存储的 API Key',
+                tr("保存时清除已存储的 API Key", "Delete saved API key on save"),
               )
             : null,
         ),
         h(
           'button',
           { type: 'button', className: 'dlp_btn', 'data-kind': 'primary', disabled: busy, onClick: onTest },
-          busy ? '⏳ 正在测试并获取模型...' : '🔌 保存并测试连接（自动获取模型）',
+          busy ? tr("⏳ 正在测试并获取模型...", "⏳ Connecting and loading models…") : tr("🔌 保存并测试连接（自动获取模型）", "🔌 Save and test connection"),
         ),
         notice
           ? h(
@@ -342,7 +373,7 @@ window.__ModuleLoader__.load({
                       style: { marginTop: '6px' },
                       onClick: onGoModels,
                     },
-                    '去选择本地模型 →',
+                    tr("去选择本地模型 →", "Select a local model →"),
                   )
                 : null,
             )
@@ -354,7 +385,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dlp_field' },
-            h('label', { className: 'dlp_label' }, '最大工具步数 (1-40)'),
+            h('label', { className: 'dlp_label' }, tr("最大工具步数 (1-40)", "Tool step limit (1–40)")),
             h('input', {
               className: 'dlp_input',
               type: 'number',
@@ -367,7 +398,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dlp_field' },
-            h('label', { className: 'dlp_label' }, '单轮超时秒数'),
+            h('label', { className: 'dlp_label' }, tr("单轮超时秒数", "Timeout per turn (s)")),
             h('input', {
               className: 'dlp_input',
               type: 'number',
@@ -380,7 +411,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dlp_field' },
-            h('label', { className: 'dlp_label' }, '单轮最大输出 (最大 128K)'),
+            h('label', { className: 'dlp_label' }, tr("单轮最大输出 (最大 128K)", "Output per turn (up to 128K)")),
             h('input', {
               className: 'dlp_input',
               type: 'number',
@@ -394,7 +425,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dlp_field' },
-            h('label', { className: 'dlp_label' }, '采样温度 (0-2)'),
+            h('label', { className: 'dlp_label' }, tr("采样温度 (0-2)", "Temperature (0–2)")),
             h('input', {
               className: 'dlp_input',
               type: 'number',
@@ -409,7 +440,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dlp_field' },
-          h('label', { className: 'dlp_label' }, '思考等级 (Reasoning Effort)'),
+          h('label', { className: 'dlp_label' }, tr("思考等级 (Reasoning Effort)", "Reasoning effort")),
           h(
             'select',
             {
@@ -417,34 +448,39 @@ window.__ModuleLoader__.load({
               value: reasoningEffort,
               onChange: (e) => setReasoningEffort(e.target.value),
             },
-            h('option', { value: '' }, '跟随服务端默认（推荐）'),
-            h('option', { value: 'none' }, '关闭思考 (none)'),
-            h('option', { value: 'low' }, '低 (low)'),
-            h('option', { value: 'medium' }, '中 (medium)'),
-            h('option', { value: 'high' }, '高 (high)'),
-            h('option', { value: 'xhigh' }, '极高 (xhigh)'),
+            h('option', { value: '' }, tr("跟随服务端默认（推荐）", "Server default (recommended)")),
+            h('option', { value: 'none' }, tr("关闭思考 (none)", "Off (none)")),
+            h('option', { value: 'low' }, tr("低 (low)", "Low")),
+            h('option', { value: 'medium' }, tr("中 (medium)", "Medium")),
+            h('option', { value: 'high' }, tr("高 (high)", "High")),
+            h('option', { value: 'xhigh' }, tr("极高 (xhigh)", "Extra high (xhigh)")),
           ),
         ),
         h(
           'label',
           { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', cursor: 'pointer' } },
+          h('input', {type:'checkbox',checked:webSearch,onChange:e=>setWebSearch(e.target.checked)}),
+          tr("遇到困难时联网搜索（每次任务最多 6 次）", "Search the web when stuck (6 lookups per task)"),
+        ),
+        h('small',{className:'dlp_note'},tr("搜索词会发往 Bing、Stack Overflow 或 GitHub，敏感项目请关闭。", "Queries go to Bing, Stack Overflow or GitHub. Turn off for sensitive projects.")),
+        h('label',{style:{display:'flex',alignItems:'center',gap:'6px',fontSize:'11.5px',cursor:'pointer'}},
           h('input', {
             type: 'checkbox',
             checked: stripThinking,
             onChange: (e) => setStripThinking(e.target.checked),
           }),
-          '自动剥离 <think> 思考过程（汇报更精简、更省云端 Token）',
+          tr("自动剥离 <think> 思考过程（汇报更精简、更省云端 Token）", "Remove <think> blocks to reduce cloud token usage"),
         ),
         !compact
           ? h(
               'div',
               { className: 'dlp_field' },
-              h('label', { className: 'dlp_label' }, '附加本地 Worker 系统提示词（可选）'),
+              h('label', { className: 'dlp_label' }, tr("附加本地 Worker 系统提示词（可选）", "Additional worker instructions (optional)")),
               h('textarea', {
                 className: 'dlp_textarea',
                 rows: 2,
                 value: systemPromptExtra,
-                placeholder: '例如：回复一律用中文；修改完代码后汇报 diff 摘要...',
+                placeholder: tr("例如：回复一律用中文；修改完代码后汇报 diff 摘要...", "For example, summarize the diff after editing code."),
                 onChange: (e) => setSystemPromptExtra(e.target.value),
               }),
             )
@@ -452,7 +488,7 @@ window.__ModuleLoader__.load({
         h(
           'button',
           { type: 'button', className: 'dlp_btn', disabled: busy, onClick: onSaveAdv },
-          '💾 保存高级参数',
+          tr("💾 保存高级参数", "💾 Save advanced settings"),
         ),
       )
     }
@@ -504,14 +540,14 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dlp_field' },
-          h('label', { className: 'dlp_label' }, '🧪 本地直测（0 云端 Token）'),
+          h('label', { className: 'dlp_label' }, tr("🧪 本地直测（0 云端 Token）", "🧪 Local test (no cloud tokens)")),
           h(
             'div',
             { className: 'dlp_row' },
             h('input', {
               className: 'dlp_input dlp_grow',
               value: prompt,
-              placeholder: '直接发一句话给当前本地模型测试...',
+              placeholder: tr("直接发一句话给当前本地模型测试...", "Send a test prompt to the selected model…"),
               onChange: (e) => setPrompt(e.target.value),
               onKeyDown: (e) => {
                 if (e.key === 'Enter') runQuickTest()
@@ -520,7 +556,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               { type: 'button', className: 'dlp_btn', disabled: testing, onClick: runQuickTest },
-              testing ? '推理中...' : '发送',
+              testing ? tr("推理中...", "Generating…") : tr("发送", "Send"),
             ),
           ),
         ),
@@ -532,7 +568,7 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'dlp_note' },
-                `${testOut.model} · ${fmtSec(testOut.elapsedMs)} · 本地 ${fmtNum(testOut.usage?.totalTokens || 0)} tok`,
+                `${testOut.model} · ${fmtSec(testOut.elapsedMs)}${tr(" · 本地 ", " · Local ")}${fmtNum(testOut.usage?.totalTokens || 0)} tok`,
               ),
               h('div', { className: 'dlp_code' }, testOut.reply),
             )
@@ -541,20 +577,20 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dlp_row', style: { justifyContent: 'space-between' } },
-          h('span', { className: 'dlp_label' }, `历史派发记录 (${tasks.length})`),
+          h('span', { className: 'dlp_label' }, `${tr("历史派发记录 (", "Task history (")}${tasks.length})`),
           tasks.length > 0
-            ? h('button', { type: 'button', className: 'dlp_btn', onClick: clearAll }, '清空')
+            ? h('button', { type: 'button', className: 'dlp_btn', onClick: clearAll }, tr("清空", "Clear"))
             : null,
         ),
         tasks.length === 0
-          ? h('div', { className: 'dlp_note' }, '暂无任务记录。开启「代理」后，主模型派发给本地模型的子任务会显示在这里。')
+          ? h('div', { className: 'dlp_note' }, tr("暂无任务记录。开启「代理」后，主模型派发给本地模型的子任务会显示在这里。", "No tasks yet. Enable the agent to see delegated tasks here."))
           : h(
               'div',
               { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
               tasks.map((t) => {
                 const open = expandedId === t.id
                 const tone = t.status === 'completed' ? 'ok' : t.status === 'cancelled' ? 'warn' : 'err'
-                const label = t.status === 'completed' ? '完成' : t.status === 'cancelled' ? '已终止' : '失败'
+                const label = t.status === 'completed' ? tr("完成", "Done") : t.status === 'cancelled' ? tr("已终止", "Stopped") : tr("失败", "Failed")
                 return h(
                   'div',
                   { key: t.id, className: 'dlp_task' },
@@ -571,7 +607,7 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'dlp_note' },
-                      `${fmtSec(t.elapsedMs)} · 工具 ${t.toolCallsCount || 0} 次 · 省云端 ~${fmtNum(t.estimatedSavedCloudTokens || 0)} tok`,
+                      `${fmtSec(t.elapsedMs)}${tr(" · 工具 ", " · Tools ")}${t.toolCallsCount || 0}${tr(" 次 · 省云端 ~", " calls · Saved ~")}${fmtNum(t.estimatedSavedCloudTokens || 0)} tok`,
                     ),
                   ),
                   open
@@ -579,15 +615,15 @@ window.__ModuleLoader__.load({
                         'div',
                         { className: 'dlp_task_bd' },
                         t.filesModified?.length
-                          ? h('div', { className: 'dlp_note' }, `修改文件：${t.filesModified.join(', ')}`)
+                          ? h('div', { className: 'dlp_note' }, `${tr("修改文件：", "Files changed:")}${t.filesModified.join(', ')}`)
                           : null,
                         t.error ? h('div', { className: 'dlp_banner', 'data-tone': 'err' }, t.error) : null,
-                        h('div', { className: 'dlp_code' }, t.finalReport || '(无文本汇报)'),
+                        h('div', { className: 'dlp_code' }, t.finalReport || tr("(无文本汇报)", "(No text report)")),
                         t.steps?.length
                           ? h(
                               'details',
                               null,
-                              h('summary', { className: 'dlp_note', style: { cursor: 'pointer' } }, `工具轨迹 (${t.steps.length} 步)`),
+                              h('summary', { className: 'dlp_note', style: { cursor: 'pointer' } }, `${tr("工具轨迹 (", "Tool activity (")}${t.steps.length}${tr(" 步)", " steps)")}`),
                               h(
                                 'div',
                                 { className: 'dlp_code', style: { marginTop: '4px' } },
@@ -608,6 +644,7 @@ window.__ModuleLoader__.load({
     // ── 底部输入框「代理」按钮 + 浮层 ────────────────────────────────────────
 
     function ProxyButton({ sessionId }) {
+      useHostLocale()
       const [data, setData] = useState(null)
       const [open, setOpen] = useState(false)
       const [tab, setTab] = useState('models') // 'models' | 'tasks' | 'settings'
@@ -625,7 +662,7 @@ window.__ModuleLoader__.load({
             )
             setData(j)
             if (j.probeError && refresh) {
-              setStatusMsg({ tone: 'err', text: `刷新失败：${j.probeError}` })
+              setStatusMsg({ tone: 'err', text: `${tr("刷新失败：", "Refresh failed:")}${j.probeError}` })
             }
           } catch (err) {
             setStatusMsg({ tone: 'err', text: String(err?.message || err) })
@@ -694,7 +731,7 @@ window.__ModuleLoader__.load({
       const models = data?.config?.cachedModels || []
       const activeTasks = data?.activeTasks || []
       const isLlamaSwap = Boolean(data?.config?.isLlamaSwap)
-      const pillLabel = enabled && activeModel ? shortModel(activeModel) : '代理'
+      const pillLabel = enabled && activeModel ? shortModel(activeModel) : tr("代理", "Agent")
 
       const toggleSession = async (nextEnabled, modelId, nextPerm) => {
         if (busy) return
@@ -709,9 +746,9 @@ window.__ModuleLoader__.load({
           })
           setData(res)
           if (nextEnabled) {
-            setStatusMsg({ tone: 'ok', text: `已为本会话开启代理：${modelId || activeModel}` })
+            setStatusMsg({ tone: 'ok', text: `${tr("已为本会话开启代理：", "Agent enabled for this chat:")}${modelId || activeModel}` })
           } else {
-            setStatusMsg({ tone: 'info', text: '已关闭本会话本地代理' })
+            setStatusMsg({ tone: 'info', text: tr("已关闭本会话本地代理", "Local agent off for this chat") })
           }
         } catch (err) {
           setStatusMsg({ tone: 'err', text: String(err?.message || err) })
@@ -746,16 +783,16 @@ window.__ModuleLoader__.load({
       const doWarmup = async () => {
         if (!activeModel || busy) return
         setBusy(true)
-        setStatusMsg({ tone: 'info', text: `⏳ 正在预热加载 ${activeModel}...` })
+        setStatusMsg({ tone: 'info', text: `${tr("⏳ 正在预热加载 ", "⏳ Loading ")}${activeModel}...` })
         try {
           const res = await postJson('/warmup', { sessionId, model: activeModel })
           setData(res)
           setStatusMsg({
             tone: 'ok',
-            text: `✅ ${activeModel} 已加载就绪（${fmtSec(res.warmupResult?.elapsedMs)}）`,
+            text: `✅ ${activeModel}${tr(" 已加载就绪（", " Ready (")}${fmtSec(res.warmupResult?.elapsedMs)}）`,
           })
         } catch (err) {
-          setStatusMsg({ tone: 'err', text: `预热失败：${err?.message || err}` })
+          setStatusMsg({ tone: 'err', text: `${tr("预热失败：", "Warm-up failed:")}${err?.message || err}` })
         } finally {
           setBusy(false)
         }
@@ -767,9 +804,9 @@ window.__ModuleLoader__.load({
         try {
           const res = await postJson('/unload', { sessionId })
           setData(res)
-          setStatusMsg({ tone: 'ok', text: '🧊 已通知 llama-swap 释放显存' })
+          setStatusMsg({ tone: 'ok', text: tr("🧊 已通知 llama-swap 释放显存", "🧊 Asked llama-swap to unload models") })
         } catch (err) {
-          setStatusMsg({ tone: 'err', text: `释放失败：${err?.message || err}` })
+          setStatusMsg({ tone: 'err', text: `${tr("释放失败：", "Unload failed:")}${err?.message || err}` })
         } finally {
           setBusy(false)
         }
@@ -796,25 +833,25 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { className: 'dlp_row', style: { justifyContent: 'space-between' } },
-                    h('strong', null, `⏳ 执行中 · ${shortModel(t.model)}`),
+                    h('strong', null, `${tr("⏳ 执行中 · ", "⏳ Running · ")}${shortModel(t.model)}`),
                     h(
                       'button',
                       { type: 'button', className: 'dlp_btn', 'data-kind': 'danger', onClick: () => doCancel(t.id) },
-                      '⏹ 终止',
+                      tr("⏹ 终止", "⏹ Stop"),
                     ),
                   ),
-                  h('div', { className: 'dlp_note' }, `Turn ${t.currentTurn}/${t.maxTurns} · ${t.latestAction}`),
+                  h('div', { className: 'dlp_note' }, `Turn ${t.currentTurn}/${t.maxTurns} · ${progress(t.latestAction)}`),
                 ),
               )
             : null,
           h(
             'div',
             null,
-            h('div', { className: 'dlp_label', style: { marginBottom: '4px' } }, '本地执行权限上限'),
+            h('div', { className: 'dlp_label', style: { marginBottom: '4px' } }, tr("本地执行权限上限", "Local permission limit")),
             h(
               'div',
               { className: 'dlp_seg' },
-              PERM_OPTIONS.map((opt) =>
+              permissionOptions().map((opt) =>
                 h(
                   'button',
                   {
@@ -836,7 +873,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'dlp_row', style: { justifyContent: 'space-between', marginBottom: '4px' } },
-              h('span', { className: 'dlp_label' }, '点选本地模型立即开启本会话代理'),
+              h('span', { className: 'dlp_label' }, tr("点选本地模型立即开启本会话代理", "Select a model to enable the agent for this chat")),
               h(
                 'button',
                 {
@@ -845,14 +882,14 @@ window.__ModuleLoader__.load({
                   disabled: busy,
                   onClick: () => fetchState(true),
                 },
-                '刷新',
+                tr("刷新", "Refresh"),
               ),
             ),
             models.length === 0
               ? h(
                   'div',
                   { className: 'dlp_banner', 'data-tone': 'info' },
-                  h('div', null, '尚未获取到可用模型。请先填入本地 API 地址与 Key 并测试连接。'),
+                  h('div', null, tr("尚未获取到可用模型。请先填入本地 API 地址与 Key 并测试连接。", "No models available. Enter your API URL and key, then test the connection.")),
                   h(
                     'button',
                     {
@@ -862,7 +899,7 @@ window.__ModuleLoader__.load({
                       style: { marginTop: '6px' },
                       onClick: () => setTab('settings'),
                     },
-                    '去连接设置 →',
+                    tr("去连接设置 →", "Connection settings →"),
                   ),
                 )
               : h(
@@ -871,7 +908,7 @@ window.__ModuleLoader__.load({
                   models.map((m) => {
                     const isSelected = enabled && activeModel === m.id
                     const tone = m.status === 'ready' ? 'ok' : m.status === 'loading' ? 'warn' : undefined
-                    const statusLabel = m.status === 'ready' ? '已加载' : m.status === 'loading' ? '加载中' : '待机'
+                    const statusLabel = m.status === 'ready' ? tr("已加载", "Loaded") : m.status === 'loading' ? tr("加载中", "Loading") : tr("待机", "Idle")
                     return h(
                       'button',
                       {
@@ -905,13 +942,13 @@ window.__ModuleLoader__.load({
                     disabled: busy || !activeModel,
                     onClick: doWarmup,
                   },
-                  '🔥 预热加载',
+                  tr("🔥 预热加载", "🔥 Warm up"),
                 ),
                 isLlamaSwap
                   ? h(
                       'button',
                       { type: 'button', className: 'dlp_btn', disabled: busy, onClick: doUnload },
-                      '🧊 释放显存',
+                      tr("🧊 释放显存", "🧊 Unload"),
                     )
                   : null,
               )
@@ -926,16 +963,16 @@ window.__ModuleLoader__.load({
                   disabled: busy,
                   onClick: () => toggleSession(false),
                 },
-                '关闭本会话代理',
+                tr("关闭本会话代理", "Disable agent for this chat"),
               )
             : null,
           statusMsg ? h('div', { className: 'dlp_banner', 'data-tone': statusMsg.tone }, statusMsg.text) : null,
           h(
             'div',
             { className: 'dlp_note', style: { textAlign: 'center' } },
-            `已派发 ${data?.stats?.totalTasks || 0} 次 · 本地 ${fmtNum(
+            `${tr("已派发 ", "Dispatched ")}${data?.stats?.totalTasks || 0}${tr(" 次 · 本地 ", " tasks · Local ")}${fmtNum(
               Number(data?.stats?.totalLocalPromptTokens || 0) + Number(data?.stats?.totalLocalCompletionTokens || 0),
-            )} tok · 预估省云端 ${fmtNum(data?.stats?.estimatedSavedCloudTokens || 0)} tok`,
+            )}${tr(" tok · 预估省云端 ", " tokens · Cloud savings ~ ")}${fmtNum(data?.stats?.estimatedSavedCloudTokens || 0)} tok`,
           ),
         )
 
@@ -953,7 +990,7 @@ window.__ModuleLoader__.load({
                     ...(box.bottom !== undefined ? { bottom: box.bottom } : { top: box.top }),
                   },
                   role: 'dialog',
-                  'aria-label': '本地大模型代理编排',
+                  'aria-label': tr("本地大模型代理编排", "Local model orchestration"),
                 },
                 h(
                   'div',
@@ -961,20 +998,20 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { className: 'dlp_pop_title' },
-                    '本地代理',
+                    tr("本地代理", "Local Proxy"),
                     h(
                       'span',
                       { className: 'dlp_badge', 'data-tone': data?.config?.lastConnected ? 'ok' : undefined },
-                      data?.config?.lastConnected ? (isLlamaSwap ? 'llama-swap' : '已连') : '未连',
+                      data?.config?.lastConnected ? (isLlamaSwap ? 'llama-swap' : tr("已连", "Online")) : tr("未连", "Offline"),
                     ),
                   ),
                   h(
                     'div',
                     { className: 'dlp_tabs' },
                     [
-                      ['models', '模型'],
-                      ['tasks', '记录'],
-                      ['settings', '设置'],
+                      ['models', tr("模型", "Models")],
+                      ['tasks', tr("记录", "History")],
+                      ['settings', tr("设置", "Settings")],
                     ].map(([id, label]) =>
                       h(
                         'button',
@@ -1020,8 +1057,8 @@ window.__ModuleLoader__.load({
             'data-on': enabled ? '1' : '0',
             disabled: busy && !open,
             title: enabled
-              ? `本会话本地代理已开启：${activeModel}（${permMode}）`
-              : '开启本地大模型代理编排（Orchestrator 省 Token 模式）',
+              ? `${tr("本会话本地代理已开启：", "Local agent enabled for this chat:")}${activeModel}（${permMode}）`
+              : tr("开启本地大模型代理编排（Orchestrator 省 Token 模式）", "Enable local orchestration to save cloud tokens"),
             onClick: () => {
               const next = !open
               setOpen(next)
@@ -1064,6 +1101,7 @@ window.__ModuleLoader__.load({
     // ── DSH 设置页宽屏「本地代理」分区 ──────────────────────────────────────
 
     function LocalProxySettingsSection() {
+      useHostLocale()
       const [data, setData] = useState(null)
       const [err, setErr] = useState('')
 
@@ -1083,13 +1121,13 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dlp_card_title' },
-            h('span', null, '本地模型 API 连接与执行参数'),
+            h('span', null, tr("本地模型 API 连接与执行参数", "Local model connection and settings")),
             h(
               'span',
               { className: 'dlp_badge', 'data-tone': data?.config?.lastConnected ? 'ok' : undefined },
               data?.config?.lastConnected
-                ? `已连接 · ${(data?.config?.cachedModels || []).length} 个模型`
-                : '未连接',
+                ? `${tr("已连接 · ", "Connected · ")}${(data?.config?.cachedModels || []).length}${tr(" 个模型", " models")}`
+                : tr("未连接", "Disconnected"),
             ),
           ),
           h(SettingsForm, { data, onDataChange: setData, compact: false }),
@@ -1097,7 +1135,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dlp_card' },
-          h('div', { className: 'dlp_card_title' }, '本地直测与派发历史'),
+          h('div', { className: 'dlp_card_title' }, tr("本地直测与派发历史", "Local test and task history")),
           h(TasksPanel, { data, onDataChange: setData }),
         ),
       )
@@ -1153,7 +1191,7 @@ window.__ModuleLoader__.load({
                   name: 'settings.section',
                   id: 'local-proxy',
                   order: 25,
-                  label: () => '本地代理',
+                  label: () => tr("本地代理", "Local Proxy"),
                 },
                 LocalProxySettingsSection,
               ),

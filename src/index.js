@@ -492,6 +492,7 @@ export function makeHandler(store, workerManager, logger) {
         if (body.maxTokens !== undefined) patch.maxTokens = Number(body.maxTokens)
         if (body.temperature !== undefined) patch.temperature = Number(body.temperature)
         if (typeof body.reasoningEffort === 'string') patch.reasoningEffort = body.reasoningEffort
+        if (typeof body.webSearch === 'boolean') patch.webSearch = body.webSearch
         if (typeof body.stripThinking === 'boolean') patch.stripThinking = body.stripThinking
         if (typeof body.systemPromptExtra === 'string') patch.systemPromptExtra = body.systemPromptExtra
         store.saveConfig(patch)
