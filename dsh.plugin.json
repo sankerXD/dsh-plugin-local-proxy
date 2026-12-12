@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-local-proxy",
   "description": "在输入框底部新增「代理」开关：接入 llama-swap、Ollama、vLLM、LM Studio 或任意 OpenAI 兼容本地大模型，支持 SSE 流式空闲超时、KV Cache 原地续跑（resume_task_id）、预算收敛守卫与批量编辑，大幅节省云端 Token。",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "entry": {
     "name": "dsh-plugin-local-proxy",
     "inject": [

@@ -13,6 +13,7 @@ function makeTempDir(prefix) {
 
 function startMockLlamaSwap(expectedKey = 'test-secret-key') {
   let chatCalls = 0
+  let lastRequest
   let lastReasoningEffort
   let unloaded = false
   const server = http.createServer(async (req, res) => {
@@ -61,6 +62,7 @@ function startMockLlamaSwap(expectedKey = 'test-secret-key') {
       for await (const c of req) chunks.push(c)
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       chatCalls += 1
+      lastRequest = body
       lastReasoningEffort = body.reasoning_effort
 
       // First turn with tools: request read_file on hello.txt
@@ -123,6 +125,7 @@ function startMockLlamaSwap(expectedKey = 'test-secret-key') {
       resolve({
         url: `http://127.0.0.1:${addr.port}/v1`,
         getChatCalls: () => chatCalls,
+        getLastRequest: () => lastRequest,
         getLastReasoningEffort: () => lastReasoningEffort,
         close: () => new Promise((r) => server.close(r)),
       })
@@ -293,6 +296,22 @@ test('full lifecycle: routes + tools + local agent loop + <think> stripping', as
     assert.doesNotMatch(toolResult.report, /<think>/)
     assert.ok(toolResult.localTokens > 0)
 
+    const exec = { agent: { session: { id: 'sess-1', header: { cwd: wsDir } } } }
+    const snapshot = await dispatchTool.execute({
+      task: 'Review', analysis_files: ['hello.txt'], model: 'inkling-2-mini-sq-20',
+    }, exec)
+    assert.equal(snapshot.ok, true, snapshot.error)
+    assert.equal(snapshot.mode, 'read_only')
+    assert.ok(mock.getLastRequest().strata_prefix)
+    assert.equal(mock.getLastRequest().tools, undefined)
+    assert.equal(JSON.parse(mock.getLastRequest().messages[1].content).files['hello.txt'],
+      fs.readFileSync(path.join(wsDir, 'hello.txt'), 'utf8'))
+    const rejected = await dispatchTool.execute({task: 'No', analysis_files: ['../out']}, exec)
+    assert.equal(rejected.ok, false)
+    const cross = await dispatchTool.execute({task: 'Again', resume_task_id: toolResult.id},
+      {agent:{session:{id:'sess-2',header:{cwd:wsDir}}}})
+    assert.equal(cross.ok, false)
+    assert.match(cross.error, /另一会话/)
     // 6. Execute local_proxy_models tool
     const modelsTool = registeredTools.get('local_proxy_models')
     const modelsResult = await modelsTool.execute({}, { agent: { session: { id: 'sess-1' } } })

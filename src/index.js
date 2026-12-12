@@ -13,8 +13,8 @@
  */
 
 import { DEFAULT_DATA_DIR, LocalProxyStore } from './config.js'
-import { fetchModels, unloadLlamaSwap, warmupModel } from './api-client.js'
-import { LocalWorkerManager, formatReportForOrchestrator } from './agent.js'
+import mcp from './mcp.cjs'
+const { connectDSH, fetchModels, unloadLlamaSwap, warmupModel } = mcp
 
 export const name = 'dsh-plugin-local-proxy'
 export const inject = ['tools', 'systemPrompt']
@@ -84,6 +84,7 @@ export function renderBlock(sessionEntry, cfg) {
     `[Local Proxy 本地代理编排 · 本会话已开启] model="${model}" mode="${mode}"`,
     `- 当前已进入 Orchestrator 省 Token 模式（本地权限上限：${desc}）。`,
     `- 遇到大范围读代码/搜索调研、批量改代码/写样板/补测试/写文档、或运行排查命令等重上下文子任务，优先按单模块粒度（约 400–600 行）拆解并调用 \`local_proxy_dispatch\` 交给本地模型执行，等待精简汇报后再由你验收与统筹决策。`,
+    '对已知文件只读问答，用 analysis_files 传相对路径，重复提问保持顺序。不要传凭据。自主检索、修改及续跑时省略 analysis_files。',
     `- 若某次派发达到轮次上限或需接着修改，可传入 \`resume_task_id\` 原地续跑以复用本地 KV Cache（常规局部改动还可传 \`reasoning_effort: "medium"\` 提速；架构级难题可传 \`"high"\` 或 \`"xhigh"\` 加深推理，仅部分服务端模型支持 xhigh）；需查模型或近期任务时可调 \`local_proxy_models\` / \`local_proxy_tasks\`。`,
     `- 简单一两句问答直接回答即可，不必强行派发。`,
   ].join('\n')
@@ -112,10 +113,10 @@ async function readBody(req) {
   return text === '' ? {} : JSON.parse(text)
 }
 
-async function probeAndSyncModels(store, cfgOverride = null, persist = true) {
+async function probeAndSyncModels(store, cfgOverride = null, persist = true, workerManager = null) {
   const baseCfg = store.loadConfig()
   const targetCfg = cfgOverride ? { ...baseCfg, ...cfgOverride } : baseCfg
-  const probe = await fetchModels(targetCfg)
+  const probe = workerManager ? await workerManager.models() : await fetchModels(targetCfg)
   const modelIds = new Set(probe.models.map((m) => m.id))
   const nextSelected =
     targetCfg.selectedModel && modelIds.has(targetCfg.selectedModel)
@@ -141,7 +142,7 @@ function makeDispatchTool(store, workerManager) {
   return {
     name: 'local_proxy_dispatch',
     description:
-      '将重上下文子任务派发给用户配置的本地大模型（支持 llama-swap / Ollama / vLLM / LM Studio 或任意 OpenAI 兼容接口）执行。本地模型自带沙箱工具循环（按当前会话权限上限：只读调研 / 读写文件 / 完整执行命令），可在不消耗云端 Token 的情况下自行读代码、搜索、改文件或跑命令，最后返回精简结构化汇报。',
+      '将重上下文子任务派发给用户配置的本地大模型（支持 llama-swap / Ollama / vLLM / LM Studio 或任意 OpenAI 兼容接口）执行。本地模型支持多轮工具调用（按当前会话权限上限：只读调研 / 读写文件 / 完整执行命令），可在不消耗云端 Token 的情况下自行读代码、搜索、改文件或跑命令，最后返回精简结构化汇报。',
     parameters: {
       type: 'object',
       properties: {
@@ -149,6 +150,11 @@ function makeDispatchTool(store, workerManager) {
           type: 'string',
           description: '清晰、自包含的子任务说明、目标与期望的汇报格式。',
         },
+        analysis_files: {
+          type: 'array', items: { type: 'string' }, maxItems: 64,
+          description: '只读单次分析这些相对路径文件，合计不超过 256 KiB。保持顺序可复用 Strata 前缀。不能与续跑、编辑或执行组合。',
+        },
+        prefix_cache: { type: 'boolean', description: '仅 analysis_files，覆盖 Strata 自动识别' },
         workspace: {
           type: 'string',
           description: '可选：工作区绝对路径；省略时自动使用当前 DSH 会话的工作区目录。',
@@ -226,6 +232,16 @@ function makeDispatchTool(store, workerManager) {
       const ceiling = sessionEntry?.permissionMode || cfg.permissionMode
 
       try {
+        if (args.analysis_files !== undefined) {
+          if (args.resume_task_id || (args.mode && args.mode !== 'read_only')) throw Error('文件快照仅支持独立只读任务')
+          const workspace = sessionCwd || args.workspace
+          if (!workspace || (sessionCwd && args.workspace && sessionCwd !== args.workspace)) throw Error('请使用当前会话工作区')
+          const report = await workerManager.analyze({
+            task: args.task, workspace, files: args.analysis_files, model: chosenModel,
+            prefix_cache: args.prefix_cache, reasoning_effort: args.reasoning_effort,
+          }, exec?.signal)
+          return { ok: true, model: chosenModel, mode: 'read_only', report }
+        }
         const record = await workerManager.runTask({
           task: args.task,
           workspace: args.workspace || sessionCwd,
@@ -247,7 +263,7 @@ function makeDispatchTool(store, workerManager) {
           id: record.id,
           model: record.model,
           mode: record.mode,
-          report: formatReportForOrchestrator(record),
+          report: record.report,
           elapsedMs: record.elapsedMs,
           turns: record.currentTurn,
           toolCallsCount: record.toolCallsCount,
@@ -269,7 +285,7 @@ function makeDispatchTool(store, workerManager) {
   }
 }
 
-function makeModelsTool(store) {
+function makeModelsTool(store, workerManager) {
   return {
     name: 'local_proxy_models',
     description: '连接本地 API（如 llama-swap / OpenAI 兼容服务），查询当前可用本地模型列表与加载状态。',
@@ -294,7 +310,7 @@ function makeModelsTool(store) {
       try {
         const sessionId = exec?.agent?.session?.id || ''
         const sessionEntry = store.getSession(sessionId)
-        const probe = await probeAndSyncModels(store, null, true)
+        const probe = await probeAndSyncModels(store, null, true, workerManager)
         const activeModel = sessionEntry?.model || probe.selectedModel
         const lines = probe.models.map(
           (m) =>
@@ -348,7 +364,7 @@ function makeTasksTool(workerManager) {
     async execute(args, exec) {
       const sessionId = exec?.agent?.session?.id || null
       const limit = Math.min(25, Math.max(1, Number(args?.limit) || 10))
-      const tasks = workerManager.listRecentTasks(limit, sessionId)
+      const tasks = await workerManager.listRecentTasks(limit, sessionId)
       const lines = tasks.map((t) => {
         const mod = t.filesModified.length > 0 ? ` | modified=[${t.filesModified.join(', ')}]` : ''
         const resTag = t.resumable ? ' [resumable]' : ''
@@ -378,10 +394,11 @@ export function makeHandler(store, workerManager, logger) {
     }
   }
 
-  function snapshot(sessionId = '', extra = {}) {
+  async function snapshot(sessionId = '', extra = {}) {
     const cfg = store.loadConfig()
     const sessionEntry = sessionId ? store.getSession(sessionId) : null
     const history = store.loadHistory()
+    const state = await workerManager.state()
     return {
       ok: true,
       sessionId,
@@ -391,8 +408,8 @@ export function makeHandler(store, workerManager, logger) {
         permissionMode: String(sessionEntry?.permissionMode || cfg.permissionMode || 'edit_files'),
       },
       config: store.toPublicConfig(cfg),
-      activeTasks: workerManager.listActiveTasks(),
-      tasks: history.tasks.slice(0, 25).map((t) => ({ ...t, resumable: workerManager.hasSession(t.id) })),
+      activeTasks: state.active,
+      tasks: history.tasks.slice(0, 25).map((t) => ({ ...t, resumable: state.resumable.includes(t.id) })),
       stats: history.stats,
       ...extra,
     }
@@ -430,7 +447,7 @@ export function makeHandler(store, workerManager, logger) {
             store.saveConfig({ lastConnected: false, lastCheckedAt: new Date().toISOString() })
           }
         }
-        send(res, 200, snapshot(sessionId, { probeError }))
+        send(res, 200, await snapshot(sessionId, { probeError }))
         return
       }
 
@@ -450,7 +467,7 @@ export function makeHandler(store, workerManager, logger) {
         log(
           `[local-proxy] session=${sessionId.slice(0, 8)} ${enabled ? `ON model=${body?.model || '(default)'}` : 'OFF'}`,
         )
-        send(res, 200, snapshot(sessionId))
+        send(res, 200, await snapshot(sessionId))
         return
       }
 
@@ -477,7 +494,7 @@ export function makeHandler(store, workerManager, logger) {
         if (typeof body.stripThinking === 'boolean') patch.stripThinking = body.stripThinking
         if (typeof body.systemPromptExtra === 'string') patch.systemPromptExtra = body.systemPromptExtra
         store.saveConfig(patch)
-        send(res, 200, snapshot(String(body?.sessionId || ''), { saved: true }))
+        send(res, 200, await snapshot(String(body?.sessionId || ''), { saved: true }))
         return
       }
 
@@ -493,7 +510,7 @@ export function makeHandler(store, workerManager, logger) {
           send(
             res,
             200,
-            snapshot(String(body?.sessionId || ''), {
+            await snapshot(String(body?.sessionId || ''), {
               testResult: {
                 ok: true,
                 apiBase: probe.apiBase,
@@ -511,7 +528,7 @@ export function makeHandler(store, workerManager, logger) {
           send(
             res,
             200,
-            snapshot(String(body?.sessionId || ''), {
+            await snapshot(String(body?.sessionId || ''), {
               testResult: { ok: false, error: err?.message || String(err) },
             }),
           )
@@ -533,7 +550,7 @@ export function makeHandler(store, workerManager, logger) {
         } catch {
           /* ignore */
         }
-        send(res, 200, snapshot(String(body?.sessionId || ''), { warmupResult }))
+        send(res, 200, await snapshot(String(body?.sessionId || ''), { warmupResult }))
         return
       }
 
@@ -546,7 +563,7 @@ export function makeHandler(store, workerManager, logger) {
         } catch {
           /* ignore */
         }
-        send(res, 200, snapshot(String(body?.sessionId || ''), { unloadResult }))
+        send(res, 200, await snapshot(String(body?.sessionId || ''), { unloadResult }))
         return
       }
 
@@ -567,7 +584,7 @@ export function makeHandler(store, workerManager, logger) {
         send(
           res,
           200,
-          snapshot(String(body?.sessionId || ''), {
+          await snapshot(String(body?.sessionId || ''), {
             quickTestResult: {
               id: record.id,
               model: record.model,
@@ -583,15 +600,15 @@ export function makeHandler(store, workerManager, logger) {
 
       if (route === '/cancel' && method === 'POST') {
         const body = await readBody(req)
-        const cancelled = workerManager.cancelTask(String(body?.taskId || ''))
-        send(res, 200, snapshot(String(body?.sessionId || ''), { cancelled }))
+        const cancelled = await workerManager.cancelTask(String(body?.taskId || ''))
+        send(res, 200, await snapshot(String(body?.sessionId || ''), { cancelled }))
         return
       }
 
       if (route === '/clear-history' && method === 'POST') {
         const body = await readBody(req).catch(() => ({}))
         store.clearHistory()
-        send(res, 200, snapshot(String(body?.sessionId || '')))
+        send(res, 200, await snapshot(String(body?.sessionId || '')))
         return
       }
 
@@ -608,11 +625,12 @@ export function apply(ctx, config = {}) {
   const dataDir = typeof config?.dataDir === 'string' && config.dataDir.trim() ? config.dataDir : DEFAULT_DATA_DIR
   const order = Number.isFinite(config?.order) ? Number(config.order) : 910
   const store = new LocalProxyStore(dataDir)
-  const workerManager = new LocalWorkerManager(store)
+  const workerManager = connectDSH(store)
+  ctx.effect(() => () => workerManager.close())
 
   // 1) 注册原生工具：local_proxy_dispatch、local_proxy_models & local_proxy_tasks
   ctx.effect(() => ctx.tools.register(makeDispatchTool(store, workerManager)), 'dsh-plugin-local-proxy: dispatch tool')
-  ctx.effect(() => ctx.tools.register(makeModelsTool(store)), 'dsh-plugin-local-proxy: models tool')
+  ctx.effect(() => ctx.tools.register(makeModelsTool(store, workerManager)), 'dsh-plugin-local-proxy: models tool')
   ctx.effect(() => ctx.tools.register(makeTasksTool(workerManager)), 'dsh-plugin-local-proxy: tasks tool')
 
   // 2) 每轮按会话注入简短固定指令（关闭时返回空字符串，0 Token、不破缓存）

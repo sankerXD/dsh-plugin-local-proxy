@@ -2,7 +2,25 @@
 
 为 **DeepSeek Harness（DSH Next）** 增加 **Orchestrator（云端主控编排 + 本地模型执行）** 工作流，帮你大幅节省云端 Token。
 
-开启后，云端主模型负责拆解任务与最终验收，把耗上下文的重活（大范围代码检索与阅读、批量修改文件、写样板与单测、运行终端排查命令等）派发给你的本地大模型执行；本地模型在工作区沙箱内自主完成多轮工具调用，最后只把精简结果汇报给主模型。
+开启后，云端主模型负责拆解任务与最终验收，把耗上下文的重活（大范围代码检索与阅读、批量修改文件、写样板与单测、运行终端排查命令等）派发给你的本地大模型执行；本地模型在选定的工作区中自主完成多轮工具调用，最后只把精简结果汇报给主模型。
+
+## v1.2.0 · MCP
+
+DSH 保留「代理」按钮、会话权限和三个原生工具。通过 MCP SDK 的 InMemoryTransport 接入[共享执行器](https://github.com/sankerXD/antigravity-plugin-local-orchestrator/tree/68aa3ea2934e61746059f79e5848f2c93f226a66/src)，插件内完成握手与调用，无需额外进程或监听端口。各客户端独立保存配置和历史。原有配置目录不变。
+
+- 在 local_proxy_dispatch 中使用 analysis_files 进入单次只读分析，内部调用 local_analyze_files。例如：
+
+  ```json
+  {"task":"列出入口和依赖","analysis_files":["src/index.js"],"mode":"read_only"}
+  ```
+
+- 文件路径相对当前工作区，最多 64 个 UTF-8 文件，合计 256 KiB。每次直接发送完整文件内容，不会调用模型工具，也不写入多轮任务历史。不要选择凭据或敏感配置。
+- 对同一批文件重复提问保持路径和顺序不变。已识别的 Strata 模型 ID 自动请求 strata_prefix，包括 Swift Qwen4 Q5、Qwen4 UD-Q5、Inkling 2 Mini SQ-20 和 Fast、Qwen3.8 Flash Next IQ3_S 与 NVFP4 单槽版。其他模型默认不发送扩展字段，prefix_cache 可显式开关。实际复用取决于服务端状态。
+- 自主探索、修改或执行时省略 analysis_files。context_files 仍只提示文件位置，多轮继续用 resume_task_id。任务限原会话、工作区和模型。
+
+### 维护共享代码
+
+src/mcp.cjs 是构建产物，包含 MCP SDK 和本地执行器。安装无需 npm install。维护者在同级目录检出上方共享仓库指定提交后运行 node scripts/sync-mcp.mjs 再运行 npm test。升级时同步脚本和 README 的提交号。Codex 安装方式见[共享仓库说明](https://github.com/sankerXD/antigravity-plugin-local-orchestrator/tree/main/codex)。
 
 ## 核心功能
 
@@ -14,11 +32,11 @@
   - 在弹窗 **「设置」** 页或 DSH **「设置 → 本地代理」** 中填入 API 地址（带或不带 `/v1` 均可）与可选 API Key，点击测试连接即可自动拉取 `/v1/models` 可用模型列表。
   - 所有配置与 Key 仅保存在本机 `~/.dsh/local-proxy/config.json`（权限 `0600`），绝不上传。
 - **内置本地 Agent 工具循环与三档安全权限**
-  - 自动注册原生工具 `local_proxy_dispatch`、`local_proxy_models` 与 `local_proxy_tasks`，自动继承当前会话工作区目录，并严格限制所有文件读写与命令执行在工作区路径内。
+  - 自动注册原生工具 `local_proxy_dispatch`、`local_proxy_models` 与 `local_proxy_tasks`，自动继承当前会话工作区目录，文件工具检查工作区路径。
   - 随时切换三档权限上限：
     - **🔍 只读 (`read_only`)**：`list_dir`、`find_files`、`grep_search`、`read_file`（内置防重复读取缓存与 `vendor/`/`*.min.js` 自动屏蔽）
     - **✏️ 读写 (`edit_files`)**：额外支持 `write_file`、`edit_file`（支持单次 `edits` 批量数组替换）
-    - **⚡ 执行 (`full_exec`)**：额外支持 `run_command`（内置高危命令拦截与超时控制）
+    - **⚡ 执行 (`full_exec`)**：额外支持 `run_command`（命令继承宿主账户权限和环境，工作目录与命令过滤无法提供系统隔离，仅在受信环境启用）
 - **针对推理模型与 `llama-swap` 深度优化（v1.1.0）**
   - **SSE 流式输出 + 双段超时**：冷启动/首字等待最长支持 900 秒，吐字阶段切换为 90 秒无输出空闲看门狗，长代码生成不会被整轮硬超时误杀，弹窗实时显示思考/正文流式字符进度。
   - **KV Cache 原地续跑 (`resume_task_id`)**：保留近期任务完整消息前缀，撞轮次上限或需接续修改时直接原地续跑，充分复用本地引擎（如 Strata / llama.cpp）的 Prefix KV Cache。
